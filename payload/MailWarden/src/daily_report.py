@@ -25,6 +25,7 @@ import file_lock
 import keychain_store
 
 from utils import parse_from_address, extract_domain, random_token
+from utils import DEFAULT_SCREEN_MODEL, DEFAULT_CONFIRM_MODEL, upgrade_model_id
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_ROOT / "config" / "config.json"
@@ -664,6 +665,8 @@ def save_token_usage(data: dict):
 # id->name lookup) so this is the single source of truth; extend it here if
 # new model IDs ship. Falls back to the raw ID for anything not listed.
 MODEL_DISPLAY_LABELS = {
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
     "claude-haiku-4-5-20251001": "Claude Haiku 4.5",
     "claude-sonnet-4-6": "Claude Sonnet 4.6",
 }
@@ -680,19 +683,19 @@ def build_api_usage_section(config: dict) -> list:
     anthropic_config = config.get("anthropic", {})
     classify_mode = anthropic_config.get("classify_mode", "cascade")
     if classify_mode == "cascade":
-        screen_model = anthropic_config.get(
-            "screen_model", "claude-haiku-4-5-20251001")
-        confirm_model = anthropic_config.get(
-            "confirm_model", "claude-sonnet-4-6")
+        # The filter upgrades the previous default ids at run time, so the
+        # report names the model that actually ran.
+        screen_model = upgrade_model_id(
+            anthropic_config.get("screen_model") or DEFAULT_SCREEN_MODEL)
+        confirm_model = upgrade_model_id(
+            anthropic_config.get("confirm_model") or DEFAULT_CONFIRM_MODEL)
         screen_label = MODEL_DISPLAY_LABELS.get(screen_model, screen_model)
         confirm_label = MODEL_DISPLAY_LABELS.get(confirm_model, confirm_model)
         model_label = f"{screen_label} (screen) + {confirm_label} (confirm)"
     else:
-        raw_model = anthropic_config.get("model", "")
-        if raw_model == "claude-haiku-4-5-20251001" or not raw_model:
-            model_label = "Claude Haiku 4.5"
-        else:
-            model_label = raw_model
+        raw_model = upgrade_model_id(
+            anthropic_config.get("model") or DEFAULT_SCREEN_MODEL)
+        model_label = MODEL_DISPLAY_LABELS.get(raw_model, raw_model)
 
     lines = []
     lines.append("-" * 39)

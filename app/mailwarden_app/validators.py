@@ -49,12 +49,15 @@ def validate_api_key(api_key: str) -> tuple[bool, str]:
     # than hanging the UI forever.
     client = anthropic.Anthropic(api_key=api_key, timeout=15.0)
     try:
+        # Any successful response proves the key works. (Current models can
+        # answer with a thinking block first, so the reply text itself is not
+        # checked.)
         resp = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=10,
+            model="claude-haiku-5-5",
+            max_tokens=1024,
             messages=[{"role": "user", "content": "Reply with OK."}],
         )
-        if resp.content and getattr(resp.content[0], "text", "").strip():
+        if getattr(resp, "content", None) is not None:
             return True, "API key is valid."
         return False, "API responded unexpectedly. Try again."
     except anthropic.AuthenticationError:

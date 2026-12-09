@@ -1,0 +1,72 @@
+# Handoff — MailWarden accuracy work (from session of 2026-12-09)
+
+Read first: `docs/accuracy-audit-2026-12-09.md` (evidence, every change, verification,
+open items). This file only says where things stand and what to do next.
+
+## State
+- Repo `/Users/Matt/Claude-Projects/MailWarden-app`, branch `accuracy-audit-2026-12`,
+  ALL WORK UNCOMMITTED (Matt has not asked for a commit). `main` is untouched.
+- Full suite: 1741 passed, 3 failed, 2 skipped — the 3 are keychain tests that failed
+  before any change (named in the audit doc). Command:
+  `tests/.venv/bin/python -m pytest -q -p no:cacheprovider tests`
+- Independent code review done; all 12 findings fixed and re-tested.
+- Nothing installed. The live filter (`/Applications/MailWarden.app`, data in
+  `~/MailWarden`) still runs the old version on this Mac for all 4 accounts.
+- NOT done: any live run of the new prompt/models against real email.
+
+## Matt's ruling on testing (2026-12-09, his words in substance)
+The labelled corpus (`~/Claude-Projects/Archive/MailWarden-Benchmark`) may be used, but
+it will NOT show whether the app wrongly junks good mail. Only running against his
+inbox, or a set of good emails, shows that. So the false-positive check must use real
+good mail. (Note for the next session: the corpus does have 182 legit + 45 graymail
+items, but per the 2026-06-24 corpus design doc it has no legit mail with passing
+authentication and little personal mail — consistent with Matt's point. Treat the
+corpus as a catch-rate check, not as the false-positive proof.)
+
+## Blocker: API key
+The session's permission check refused reading the Anthropic key from the Keychain
+(service `com.strsolutions.mailwarden`, account `anthropic-api-key`). Do not work
+around it. Ask Matt how he wants to supply the key for testing (e.g. he exports
+`ANTHROPIC_API_KEY` himself in the shell he starts Claude Code from, or approves a
+permission rule). Both eval paths read `$ANTHROPIC_API_KEY` first.
+
+## Next steps, in order
+1. Get the key arrangement from Matt (one plain question; cost estimate ≈ $15 for the
+   corpus run, before + after).
+2. Catch-rate check on the corpus, old vs new:
+   - new: `tests/.venv/bin/python tools/eval_run.py --cascade --yes --benchmark-dir "/Users/Matt/Claude-Projects/Archive/MailWarden-Benchmark" --out <scratch>/new.txt`
+   - old: `git worktree add <scratch>/base main`, run the same command from there with
+     the same venv (old defaults are Haiku 4.5 / Sonnet 4.6).
+3. False-positive check on REAL GOOD MAIL (Matt's requirement). Propose to Matt before
+   doing it; options to put to him:
+   - a dry run of the new build against his inbox (config `filter.dry_run: true`,
+     sandboxed install — must not disturb the live app or its data), comparing
+     verdicts to what he kept; or
+   - a folder of good emails he exports (drag to Finder) and `--classify-eml` /
+     `classify_eml_offline` over each.
+   Report every good email the new version would junk, with its reasoning.
+4. Tune the prompt only from those results; rerun both checks.
+5. Then, with Matt's go-ahead only: commit, build, install on this Mac.
+
+## Matt's ruling on order (2026-12-09)
+Written rules (curate / USER PREFERENCE) come SECOND, after the blacklist and
+whitelist, which cost no tokens. Current code: blacklist and whitelist are checked in
+code before any AI call; STEP 0 (written rules first) applies only INSIDE the AI
+prompt, i.e. after those lists. One point to resolve with Matt before changing
+anything: under an earlier ruling (audit 2026-07-06 Part A/B, RULE_0W_TEXT in
+spam_filter.py), a whitelisted sender is still sent to the AI when the account has an
+AI written rule, and a clear written-rule match junks it ("the owner's own rule
+outranks the whitelist"). If "whitelist first" means a whitelisted sender is always
+delivered, that reverses the earlier ruling. Put both rulings to him side by side
+and wait for his choice; build nothing until he answers.
+
+## Needs Matt's approval (copy — do not change without him)
+Dashboard advisory text is now inaccurate. Current: "Double-check: Haiku screens all
+mail; Sonnet re-checks anything flagged junk. Mail is junked only when both agree.
+Single-model modes skip the second check." Proposed: "Double-check: Haiku screens all
+mail; Sonnet takes a second look at anything flagged junk or that Haiku is unsure
+about. Single-model modes skip the second check."
+
+## How to talk to Matt
+Follow `~/.claude/CLAUDE.md`: short plain-English reports (~120 words), no file names
+or code in prose to him, one question per message with usage, options, recommendation.

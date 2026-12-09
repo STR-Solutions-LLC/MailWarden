@@ -44,8 +44,8 @@ CONFIG = Path.home() / "MailWarden" / "config" / "config.json"
 
 # Shipped defaults — hardcoded so this harness measures the out-of-box experience,
 # not your personal tuned config. --model overrides SHIPPED_MODEL for A/B runs.
-SHIPPED_MODEL = "claude-haiku-4-5-20251001"
-SHIPPED_CONFIRM_MODEL = "claude-sonnet-4-6"
+SHIPPED_MODEL = "claude-haiku-5-5"
+SHIPPED_CONFIRM_MODEL = "claude-sonnet-5-5"
 SHIPPED_THRESHOLD = 0.85
 
 # Cost-estimate assumption for --cascade runs: the share of corpus emails the
@@ -64,6 +64,8 @@ AVG_OUTPUT_TOKENS_PER_EMAIL = 225
 PRICING_PER_MTOK = {
     "claude-haiku-4-5": (1.0, 5.0),    # matches any claude-haiku-4-5* id
     "claude-sonnet-4-6": (3.0, 15.0),  # exact match only
+    "claude-haiku-5-5": (0.10, 0.50),  # prompts up to 100K tokens
+    "claude-sonnet-5-5": (2.0, 10.0),
 }
 
 
@@ -71,8 +73,8 @@ def _pricing_for_model(model):
     """Return (input_$/MTok, output_$/MTok) for a model id, or None if unknown."""
     if model.startswith("claude-haiku-4-5"):
         return PRICING_PER_MTOK["claude-haiku-4-5"]
-    if model == "claude-sonnet-4-6":
-        return PRICING_PER_MTOK["claude-sonnet-4-6"]
+    if model in PRICING_PER_MTOK:
+        return PRICING_PER_MTOK[model]
     return None
 
 

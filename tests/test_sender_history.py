@@ -337,7 +337,8 @@ def test_cascade_history_reaches_both_stages(monkeypatch):
     seen = []
 
     def _fake_once(client, system_prompt, user_message, model, max_tokens,
-                   logger, site="classify", min_cacheable_tokens=None):
+                   logger, site="classify", min_cacheable_tokens=None,
+                   effort=None):
         seen.append((site, user_message))
         # screen says SPAM (forces the confirm call); confirm also SPAM
         return ({"decision": "SPAM", "confidence": 0.99,
@@ -362,6 +363,9 @@ def test_cascade_history_reaches_both_stages(monkeypatch):
     assert len(messages) == 1
     assert "SENDER HISTORY" in seen[0][1]
     assert "8 messages from acme.com" in seen[0][1]
+    # 2026-12-09: history never outweighs the owner's own curate rule.
+    assert ("It also says nothing about whether the owner WANTS this kind of "
+            "mail: it never outweighs a USER PREFERENCE rule.") in seen[0][1]
 
 
 # --------------------------------------------------------------------------
@@ -405,7 +409,8 @@ def test_offline_path_never_reads_decisions_log(monkeypatch, tmp_path):
     captured = {}
 
     def _fake_once(client, system_prompt, user_message, model, max_tokens,
-                   logger, site="classify", min_cacheable_tokens=None):
+                   logger, site="classify", min_cacheable_tokens=None,
+                   effort=None):
         captured["msg"] = user_message
         return ({"decision": "NOT_SPAM", "confidence": 0.10,
                  "signals_hit": [], "reasoning": ""}, None)

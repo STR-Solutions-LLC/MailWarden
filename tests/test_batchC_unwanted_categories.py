@@ -59,35 +59,32 @@ _EXAMPLE_HEADLINE = "political fundraising from Republican campaigns"
 
 # The exact body spam_filter._build_learned_lines renders for a USER-AUTHORED
 # curate rule (source=="user_authored") with the example headline and an empty
-# rationale. The hybrid rework makes the owner's own written rule OUTRANK
-# authenticated-sender protection, so its wording differs from a LEARNED curate
-# rule's. Pinned verbatim so a wording change to this path is caught here.
+# rationale. The owner's own written rule OUTRANKS authenticated-sender
+# protection, so its wording differs from a LEARNED curate rule's. Pinned
+# verbatim so a wording change to this path is caught here. (Re-pinned to the
+# 2026-12-09 STEP 0 wording: match by main purpose, honor stated exceptions.)
 _EXPECTED_AUTHORED_BODY = (
-    "USER PREFERENCE (curate, the user's own written rule): "
-    f"{_EXAMPLE_HEADLINE} — the user WROTE this rule to stop "
-    "receiving this kind of LEGITIMATE mail; for this "
-    "account, junk any mail that clearly matches what the "
-    "user described, EVEN from an authenticated, brand-"
-    "matched sender. The user's own rule OUTRANKS "
-    "authenticated-sender protection here, because the user "
-    "explicitly asked for this mail to be removed. Match it "
-    "as the user described (for example the exact subject "
-    "tag or sender they named); NEVER extend it to adjacent "
-    "legitimate mail the user did not describe. This is the "
-    "user's preference, not a bad-actor threat."
+    "USER PREFERENCE (curate, the owner's own written rule): "
+    f"{_EXAMPLE_HEADLINE} — the owner WROTE this rule to stop receiving this "
+    "kind of mail, even when it is legitimate and comes from an "
+    "authenticated, brand-matched sender; the owner's rule OUTRANKS "
+    "authenticated-sender protection. Apply it as STEP 0 says: match by the "
+    "email's main purpose, honor any exception the rule states, and do not "
+    "stretch it to mail whose main purpose is different. This is the "
+    "owner's preference, not a bad-actor threat."
 )
 
 # The exact body for a LEARNED curate rule (any source other than
-# "user_authored"). This is the CAUTIOUS wording, byte-identical to before the
-# rework — it must NEVER junk an authenticated sender over a single keyword.
+# "user_authored"). This is the CAUTIOUS wording: drawn from an example, so it
+# applies only when the email clearly has this main purpose.
 _EXPECTED_LEARNED_CURATE_BODY = (
-    f"USER PREFERENCE (curate): {_EXAMPLE_HEADLINE} — the user has "
-    "chosen NOT to receive this kind of LEGITIMATE mail; for "
-    "this account, treat mail that clearly matches as unwanted "
-    "(junk it) EVEN THOUGH it is not bad-actor spam. Apply ONLY "
-    "to mail that unmistakably matches this narrow preference; "
-    "NEVER extend it to adjacent legitimate mail, and never junk "
-    "an authenticated sender over a single keyword."
+    f"USER PREFERENCE (curate): {_EXAMPLE_HEADLINE} — the owner approved this "
+    "rule: they do not want this kind of mail, even when it is legitimate. "
+    "Apply it as STEP 0 says: match by the email's main purpose, honor any "
+    "exception it states, and do not stretch it to mail whose main purpose "
+    "is different. Because this rule was drawn from an example rather than "
+    "written by the owner, apply it only when the email clearly has this "
+    "main purpose."
 )
 
 
@@ -294,11 +291,10 @@ def test_authored_and_learned_curate_render_differently():
     # User-authored: the rule OUTRANKS authenticated-sender protection.
     assert a_lines == [f"- [R-A] {_EXPECTED_AUTHORED_BODY}"]
     assert "OUTRANKS" in a_lines[0]
-    assert "never junk an authenticated sender over a single keyword" \
-        not in a_lines[0]
-    # Learned: cautious wording, byte-identical to before the rework.
+    assert "drawn from an example" not in a_lines[0]
+    # Learned: cautious wording.
     assert l_lines == [f"- [R-A] {_EXPECTED_LEARNED_CURATE_BODY}"]
-    assert "never junk an authenticated sender over a single keyword" \
+    assert "apply it only when the email clearly has this main purpose" \
         in l_lines[0]
     assert "OUTRANKS" not in l_lines[0]
 

@@ -76,7 +76,11 @@ def test_derive_signal_id_differs_by_content_and_category():
 
 def test_defaults_prompt_has_no_attribution_tokens():
     p = spam_filter.build_classifier_prompt(_defaults(), "owner@example.test")
-    assert "matched_rules" not in p
+    # 2026-12-09: the base response-format example always lists an empty
+    # "matched_rules" field (the structured-output schema requires it), so the
+    # property is now: no attribution INSTRUCTION and no rule ids by default.
+    assert spam_filter._ATTRIBUTION_INSTRUCTION not in p
+    assert "RULE ATTRIBUTION" not in p
     assert "[R-" not in p
     assert "[S-" not in p
     # legacy, un-prefixed render preserved verbatim
@@ -104,9 +108,13 @@ def test_active_refinement_line_is_id_prefixed():
 def test_attribution_instruction_present_only_with_learned_rule():
     on = spam_filter.build_classifier_prompt(
         _signals_with_active_refinement(), "owner@example.test")
-    assert "matched_rules" in on
+    assert spam_filter._ATTRIBUTION_INSTRUCTION in on
+    assert "RULE ATTRIBUTION" in on
+    # 2026-12-09: asks only for the rules that DECIDED the verdict.
+    assert "usually zero, one or two" in on
     off = spam_filter.build_classifier_prompt(_defaults(), "owner@example.test")
-    assert "matched_rules" not in off
+    assert spam_filter._ATTRIBUTION_INSTRUCTION not in off
+    assert "RULE ATTRIBUTION" not in off
 
 
 def test_default_signal_prefixed_and_attributable_when_apparatus_on():

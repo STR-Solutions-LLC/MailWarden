@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import re
 
+from .config_io import upgrade_model_id as _upgrade_model_id
+
 # Bump when the prompt or verdict contract changes, so a saved/cached judgement
 # can be told apart from a newer one (parity with the onboard, versioned prompts
 # in the engine).
@@ -79,7 +81,9 @@ BREADTH_CHECK_SYSTEM_PROMPT = (
 )
 
 # Cap the response: a boolean + a couple of short sentences + one rewrite.
-_MAX_TOKENS = 300
+# Room for the model's thinking (current models think by default) plus the
+# short verdict; only tokens actually generated are billed.
+_MAX_TOKENS = 4000
 
 
 def _parse_breadth_verdict(text: str) -> dict | None:
@@ -198,15 +202,19 @@ def check_category_breadth(description: str, api_key: str, model: str,
 
     try:
         resp = client.messages.create(
-            model=model or "claude-haiku-4-5-20251001",
+            model=_upgrade_model_id(model) or "claude-haiku-5-5",
             max_tokens=_MAX_TOKENS,
             system=BREADTH_CHECK_SYSTEM_PROMPT,
             messages=[{"role": "user",
                        "content": (f"<category_rule>\n{desc}\n</category_rule>")}],
         )
         text = ""
-        if getattr(resp, "content", None):
-            text = getattr(resp.content[0], "text", "") or ""
+        for _b in (getattr(resp, "content", None) or []):
+            if getattr(_b, "type", None) in ("thinking", "redacted_thinking"):
+                continue
+            if isinstance(getattr(_b, "text", None), str):
+                text = _b.text
+                break
     except Exception:
         return {"broad": False, "concern": "", "suggestion": "",
                 "reason": "error"}

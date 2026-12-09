@@ -5,10 +5,13 @@ Two-model cascade (Step A) — screen -> confirm, rescue-only.
 
 Covers, with a fully mocked Anthropic client (NO paid calls):
   1. classify_email_cascade control flow: pass-through, confirmed junk,
-     rescue, confirm-failure fail-open, screen-failure fail-open,
-     below-threshold screen verdict, and the STRUCTURAL rescue-only rule
-     (the confirm stage is never called when the screen delivers).
-  2. Determinism + hardening: temperature=0 pinned on BOTH stages; the
+     rescue, confirm-failure fail-open, screen-failure fail-open, and the
+     2026-12-09 "second look" (a DOUBTFUL screen delivery — NOT_SPAM below
+     SECOND_LOOK_BELOW_CONFIDENCE or SPAM below threshold — is re-judged by
+     the confirm model, which may junk it; a confident screen NOT_SPAM never
+     calls the confirm model; second_look=False turns it off).
+  2. Determinism + hardening: temperature=0 pinned on BOTH stages for older
+     models (never sent to current models); the
      confirm stage judges the EXACT same sanitized user message as the
      screen stage (single build_user_message).
   3. The temperature-rejection fallback in _classify_create (a model that
@@ -38,6 +41,13 @@ SIGNALS = {"signals": {}, "ai_refinements": []}
 
 SCREEN = "claude-haiku-4-5-20251001"
 CONFIRM = "claude-sonnet-4-6"
+# 2026-12-09: wherever a model id is READ FROM CONFIG (run loop,
+# classify_eml_offline) the old shipped-default ids are upgraded to the current
+# defaults (utils.upgrade_model_id). Direct classify_email_cascade calls use the
+# ids as given. The mock client keys responses by the UPGRADED id so one table
+# serves both paths; assertions on config-read paths name the new ids.
+SCREEN_NEW = spam_filter.upgrade_model_id(SCREEN)    # claude-haiku-5-5
+CONFIRM_NEW = spam_filter.upgrade_model_id(CONFIRM)  # claude-sonnet-5-5
 THRESHOLD = 0.85
 
 # Same shape as test_phase1a.RAW_NORMAL: no hard signals, so the AI decides.
@@ -73,22 +83,23 @@ class _Client:
     instance (raised). Every create() call's kwargs are recorded."""
 
     def __init__(self, by_model):
-        self.by_model = by_model
+        self.by_model = {spam_filter.upgrade_model_id(k): v
+                         for k, v in by_model.items()}
         self.calls = []
         self.messages = types.SimpleNamespace(create=self._create)
 
     def _create(self, **kw):
         self.calls.append(kw)
-        v = self.by_model[kw["model"]]
+        v = self.by_model[spam_filter.upgrade_model_id(kw["model"])]
         if isinstance(v, Exception):
             raise v
         return _resp(v)
 
 
-def _cascade(client, threshold=THRESHOLD):
+def _cascade(client, threshold=THRESHOLD, **kw):
     return spam_filter.classify_email_cascade(
         client, "system prompt", _msg_data(), SCREEN, CONFIRM,
-        500, threshold, LOG)
+        500, threshold, LOG, **kw)
 
 
 # ---------------------------------------------------------------------------
@@ -194,20 +205,117 @@ def test_screen_failure_fails_open_and_skips_confirm():
     assert [m for m, _ in calls] == [SCREEN]
 
 
-def test_screen_spam_below_threshold_skips_confirm():
-    """A screen SPAM below threshold would DELIVER in single-model mode, so
-    the confirm stage must not run (no cost, byte-identical verdict)."""
+def test_screen_spam_below_threshold_gets_second_look_confirm_junks():
+    """2026-12-09 second look: a screen SPAM below threshold would deliver,
+    but it is a doubtful delivery, so the confirm model is consulted. A
+    confident confirm SPAM junks it (escalated)."""
     client = _Client({
         SCREEN: {"decision": "SPAM", "confidence": 0.5,
                  "signals_hit": [], "reasoning": "meh"},
+        CONFIRM: {"decision": "SPAM", "confidence": 0.99,
+                  "signals_hit": [], "reasoning": "junk"},
+    })
+    result, calls, meta = _cascade(client)
+    assert len(client.calls) == 2
+    assert client.calls[1]["model"] == CONFIRM
+    assert meta["confirm_called"] is True
+    assert meta["second_look"] is True
+    assert meta["escalated"] is True
+    assert meta["rescued"] is False
+    assert result["decision"] == "SPAM"
+    assert result["confidence"] == 0.99
+    assert [m for m, _ in calls] == [SCREEN, CONFIRM]
+
+
+def test_screen_spam_below_threshold_second_look_confirm_delivers():
+    """Second look where the confirm model does not junk a below-threshold
+    screen SPAM: the result is the synthesized NOT_SPAM delivery verdict
+    (_synthesize_rescue_result). It is a second look, not a rescue."""
+    client = _Client({
+        SCREEN: {"decision": "SPAM", "confidence": 0.5,
+                 "signals_hit": [], "reasoning": "meh"},
+        CONFIRM: {"decision": "NOT_SPAM", "confidence": 0.9,
+                  "signals_hit": [], "reasoning": "fine"},
+    })
+    result, _, meta = _cascade(client)
+    assert len(client.calls) == 2
+    assert meta["confirm_called"] is True
+    assert meta["second_look"] is True
+    assert meta["escalated"] is False
+    assert meta["rescued"] is False
+    assert meta["confirm_decision"] == "NOT_SPAM"
+    assert result["decision"] == "NOT_SPAM"
+    assert result["confidence"] == 0.9  # from the confirm verdict
+    assert "confirm model said NOT_SPAM" in result["reasoning"]
+
+
+def test_doubtful_not_spam_second_look_confirm_junks():
+    client = _Client({
+        SCREEN: {"decision": "NOT_SPAM", "confidence": 0.7,
+                 "signals_hit": [], "reasoning": "probably fine"},
+        CONFIRM: {"decision": "SPAM", "confidence": 0.92,
+                  "signals_hit": ["X"], "reasoning": "list-broker bulk"},
+    })
+    result, calls, meta = _cascade(client)
+    assert len(client.calls) == 2
+    assert meta["second_look"] is True and meta["escalated"] is True
+    assert result["decision"] == "SPAM" and result["confidence"] == 0.92
+    assert [m for m, _ in calls] == [SCREEN, CONFIRM]
+
+
+def test_doubtful_not_spam_second_look_confirm_delivers():
+    for confirm in ({"decision": "NOT_SPAM", "confidence": 0.95,
+                     "signals_hit": [], "reasoning": "fine"},
+                    # SPAM below threshold from confirm does not junk either
+                    {"decision": "SPAM", "confidence": 0.6,
+                     "signals_hit": [], "reasoning": "unsure"},
+                    # confirm failure: screen's delivery stands (fail open)
+                    "not json"):
+        client = _Client({
+            SCREEN: {"decision": "NOT_SPAM", "confidence": 0.7,
+                     "signals_hit": [], "reasoning": "probably fine"},
+            CONFIRM: confirm,
+        })
+        result, _, meta = _cascade(client)
+        assert len(client.calls) == 2
+        assert meta["second_look"] is True
+        assert meta["escalated"] is False
+        assert meta["rescued"] is False
+        assert result["decision"] == "NOT_SPAM"
+        assert result["confidence"] == 0.7, "the screen's verdict stands"
+
+
+def test_second_look_boundary_confidence_is_not_doubtful():
+    """NOT_SPAM at exactly SECOND_LOOK_BELOW_CONFIDENCE is confident: no
+    confirm call."""
+    client = _Client({
+        SCREEN: {"decision": "NOT_SPAM",
+                 "confidence": spam_filter.SECOND_LOOK_BELOW_CONFIDENCE,
+                 "signals_hit": [], "reasoning": "fine"},
         CONFIRM: {"decision": "SPAM", "confidence": 0.99,
                   "signals_hit": [], "reasoning": "never asked"},
     })
     result, _, meta = _cascade(client)
     assert len(client.calls) == 1
-    assert meta["confirm_called"] is False
-    assert result["decision"] == "SPAM"  # caller's threshold check delivers
-    assert result["confidence"] == 0.5
+    assert meta["confirm_called"] is False and meta["second_look"] is False
+
+
+def test_second_look_off_never_calls_confirm_on_doubtful_delivery():
+    for screen in ({"decision": "NOT_SPAM", "confidence": 0.6,
+                    "signals_hit": [], "reasoning": "eh"},
+                   {"decision": "SPAM", "confidence": 0.5,
+                    "signals_hit": [], "reasoning": "meh"}):
+        client = _Client({
+            SCREEN: screen,
+            CONFIRM: {"decision": "SPAM", "confidence": 0.99,
+                      "signals_hit": [], "reasoning": "never asked"},
+        })
+        result, _, meta = _cascade(client, second_look=False)
+        assert len(client.calls) == 1
+        assert meta["confirm_called"] is False
+        assert meta["second_look"] is False and meta["escalated"] is False
+        assert result == {**result, "decision": screen["decision"],
+                          "confidence": screen["confidence"]}
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +323,8 @@ def test_screen_spam_below_threshold_skips_confirm():
 # ---------------------------------------------------------------------------
 
 def test_both_stages_pin_temperature_zero():
+    """Older models (the ids passed here directly) accept temperature and get
+    it pinned to 0 on BOTH stages."""
     client = _Client({
         SCREEN: {"decision": "SPAM", "confidence": 0.99,
                  "signals_hit": [], "reasoning": "junk"},
@@ -225,6 +335,23 @@ def test_both_stages_pin_temperature_zero():
     assert len(client.calls) == 2
     for kw in client.calls:
         assert kw.get("temperature") == 0
+
+
+def test_current_models_never_get_temperature():
+    """2026-12-09: current-generation models reject sampling params, so
+    neither cascade stage sends temperature to them."""
+    client = _Client({
+        SCREEN: {"decision": "SPAM", "confidence": 0.99,
+                 "signals_hit": [], "reasoning": "junk"},
+        CONFIRM: {"decision": "NOT_SPAM", "confidence": 0.9,
+                  "signals_hit": [], "reasoning": "fine"},
+    })
+    spam_filter.classify_email_cascade(
+        client, "system prompt", _msg_data(), SCREEN_NEW, CONFIRM_NEW,
+        500, THRESHOLD, LOG)
+    assert [kw["model"] for kw in client.calls] == [SCREEN_NEW, CONFIRM_NEW]
+    for kw in client.calls:
+        assert "temperature" not in kw
 
 
 def test_confirm_judges_identical_user_message():
@@ -291,12 +418,29 @@ def test_temperature_rejected_retries_once_without_it():
     client = _TempRejectingClient(
         {"decision": "NOT_SPAM", "confidence": 0.9,
          "signals_hit": [], "reasoning": "fine"})
+    # An OLDER model (one that is sent temperature) that rejects it anyway.
+    # (claude-opus-4-7 used to be used here; it is a current model and is
+    # never sent temperature since 2026-12-09.)
     result, response = spam_filter.classify_email(
-        client, "system prompt", _msg_data(), "claude-opus-4-7", 500, LOG)
+        client, "system prompt", _msg_data(), "claude-opus-4-6", 500, LOG)
     assert result is not None and result["decision"] == "NOT_SPAM"
     assert len(client.calls) == 2
     assert client.calls[0].get("temperature") == 0
     assert "temperature" not in client.calls[1]
+    # The retry keeps the structured-output request.
+    assert "output_config" in client.calls[1]
+    assert "tools" not in client.calls[1]
+
+
+def test_current_model_sends_no_temperature_single_call():
+    client = _TempRejectingClient(
+        {"decision": "NOT_SPAM", "confidence": 0.9,
+         "signals_hit": [], "reasoning": "fine"})
+    result, _ = spam_filter.classify_email(
+        client, "system prompt", _msg_data(), "claude-opus-4-7", 500, LOG)
+    assert result is not None and result["decision"] == "NOT_SPAM"
+    assert len(client.calls) == 1
+    assert "temperature" not in client.calls[0]
 
 
 def test_non_temperature_bad_request_still_fails_open():
@@ -342,8 +486,11 @@ def test_offline_cascade_confirmed_junk(monkeypatch):
     assert res["cascade"]["confirm_called"] is True
     assert res["cascade"]["rescued"] is False
     # usage keeps its pre-cascade shape (screen call); confirm gets its own.
-    assert res["usage"]["model"] == SCREEN
-    assert res["usage_confirm"]["model"] == CONFIRM
+    # The old default ids passed/configured are upgraded on this config-read
+    # path (default screen model is already the new default).
+    assert res["usage"]["model"] == SCREEN_NEW
+    assert res["usage_confirm"]["model"] == CONFIRM_NEW
+    assert [kw["model"] for kw in client.calls] == [SCREEN_NEW, CONFIRM_NEW]
     assert res["usage_confirm"]["input_tokens"] == 100
 
 
@@ -420,6 +567,24 @@ def test_action_suffix_rescue_and_confirm():
     meta["rescued"] = False
     s = spam_filter._cascade_action_suffix(meta)
     assert "both junked" in s
+
+
+def test_action_suffix_second_look():
+    meta = {"screen_model": SCREEN, "confirm_model": CONFIRM,
+            "confirm_called": True, "rescued": False,
+            "second_look": True, "escalated": True}
+    assert spam_filter._cascade_action_suffix(meta) == (
+        f" (cascade: {SCREEN} unsure, {CONFIRM} junked)")
+    meta["escalated"] = False
+    meta["confirm_decision"] = "NOT_SPAM"
+    assert spam_filter._cascade_action_suffix(meta) == (
+        f" (cascade: {SCREEN} unsure, {CONFIRM} agreed -> delivered)")
+    meta["confirm_decision"] = "SPAM"  # below threshold
+    assert spam_filter._cascade_action_suffix(meta) == (
+        f" (cascade: {SCREEN} unsure, {CONFIRM} also unsure -> delivered)")
+    meta["confirm_decision"] = None  # confirm call failed
+    assert spam_filter._cascade_action_suffix(meta) == (
+        f" (cascade: {SCREEN} unsure, {CONFIRM} check failed -> delivered)")
 
 
 def test_action_suffix_empty_when_no_confirm():
@@ -620,7 +785,9 @@ def test_run_filter_cascade_rescue_delivers_and_attributes(monkeypatch):
     result, action = captured["decisions"][0]
     assert result["decision"] == "NOT_SPAM"
     assert "cascade:" in action and "rescued" in action
-    assert SCREEN in action and CONFIRM in action
+    # The old default ids in config are upgraded by the run loop.
+    assert SCREEN_NEW in action and CONFIRM_NEW in action
+    assert [kw["model"] for kw in client.calls] == [SCREEN_NEW, CONFIRM_NEW]
     # BOTH calls recorded into token usage (100 in / 10 out each).
     tu = captured["token_usage"]
     assert tu["lifetime_api_calls"] == 2

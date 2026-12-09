@@ -121,14 +121,14 @@ def test_load_config_does_not_overwrite_user_filter_values(patched_config_path):
 # ── cascade config (two-model double-check) ──────────────────────────────────
 
 def test_default_config_ships_cascade():
-    """Fresh installs get the two-model cascade with the pinned stage models.
-    confirm_model MUST stay claude-sonnet-4-6 (newer models 400-reject the
-    temperature=0 determinism pin — regression guard)."""
+    """Fresh installs get the two-model cascade with the current-generation
+    stage models (2026-12-09 audit: Haiku 5.5 screens, Sonnet 5.5 confirms;
+    the engine sends temperature only to the older models that accept it)."""
     a = DEFAULT_CONFIG["anthropic"]
     assert a["classify_mode"] == "cascade"
-    assert a["screen_model"] == "claude-haiku-4-5-20251001"
-    assert a["confirm_model"] == "claude-sonnet-4-6"
-    assert a["model"] == "claude-haiku-4-5-20251001"
+    assert a["screen_model"] == "claude-haiku-5-5"
+    assert a["confirm_model"] == "claude-sonnet-5-5"
+    assert a["model"] == "claude-haiku-5-5"
 
 
 def test_load_config_force_upgrades_old_installs_to_cascade(patched_config_path):
@@ -143,8 +143,8 @@ def test_load_config_force_upgrades_old_installs_to_cascade(patched_config_path)
     result = load_config()
     a = result["anthropic"]
     assert a["classify_mode"] == "cascade"
-    assert a["screen_model"] == "claude-haiku-4-5-20251001"
-    assert a["confirm_model"] == "claude-sonnet-4-6"
+    assert a["screen_model"] == "claude-haiku-5-5"
+    assert a["confirm_model"] == "claude-sonnet-5-5"
     # The user's previous choices are retained, not clobbered.
     assert a["api_key"] == "sk-test"
     assert a["model"] == "claude-sonnet-4-6"

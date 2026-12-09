@@ -539,14 +539,14 @@ def _run_classify_eml() -> int:
     # Follow the configured classification mode (same as the live filter).
     # An explicit --model override forces a single-model run on that model.
     classify_mode = anthro.get("classify_mode", "cascade")
-    confirm_model = anthro.get("confirm_model", "claude-sonnet-4-6")
+    confirm_model = anthro.get("confirm_model") or "claude-sonnet-5-5"
     if model_override:
         model = model_override
         classify_mode = "single"
     elif classify_mode == "cascade":
-        model = anthro.get("screen_model") or "claude-haiku-4-5-20251001"
+        model = anthro.get("screen_model") or "claude-haiku-5-5"
     else:
-        model = anthro.get("model") or "claude-haiku-4-5-20251001"
+        model = anthro.get("model") or "claude-haiku-5-5"
     threshold = 0.85
     if threshold_override is not None:
         try:
@@ -615,7 +615,12 @@ def _run_classify_eml() -> int:
               f"model={usage['model']}")
     cascade = res.get("cascade")
     if cascade:
-        if cascade.get("confirm_called"):
+        if cascade.get("confirm_called") and cascade.get("second_look"):
+            stage2 = ("junked it" if cascade.get("escalated")
+                      else "did not junk it (delivered)")
+            print(f"  cascade:    {cascade.get('screen_model')} unsure -> "
+                  f"second look by {cascade.get('confirm_model')}: {stage2}")
+        elif cascade.get("confirm_called"):
             stage2 = ("rescued (delivered)" if cascade.get("rescued")
                       else "confirmed junk")
             print(f"  cascade:    {cascade.get('screen_model')} junked -> "

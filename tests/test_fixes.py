@@ -1335,8 +1335,11 @@ def test_rule1_parenthesized_precedence():
     # (DKIM=pass OR DMARC=pass) AND match — agreeing with the deterministic twin
     # is_authenticated_brand_matched, and never making DKIM-pass-alone sufficient.
     prompt = spam_filter.BASE_SYSTEM_PROMPT
-    assert ("(DKIM=pass OR DMARC=pass) AND a cryptographically authenticated "
-            "domain matches") in prompt
+    # 2026-12-09 rewrite: RULE 1 is "AUTHENTICATED REAL ORGANIZATION"; the
+    # antecedent stays parenthesized.
+    assert spam_filter._RULE_1_ANCHOR in prompt
+    assert ("If (DKIM=pass OR DMARC=pass) AND the authenticated domain is the "
+            "real domain") in prompt
     # The old ambiguous, unparenthesized form must be gone.
     assert "If DKIM=pass OR DMARC=pass AND a cryptographically" not in prompt
 
@@ -1347,11 +1350,13 @@ def test_learned_signals_block_has_subordination():
     # (or curate rules silently break). The sentence must precede {learned_signals}.
     prompt = spam_filter.BASE_SYSTEM_PROMPT
     heading = "## Additional signals from learned patterns"
-    subordination = ("no shipped-default or user-learned signal that argues a "
-                     "message is bad-actor spam")
-    exception = ("EXCEPTION: an explicit USER PREFERENCE (curate) rule reflects "
-                 "the recipient's own choice not to receive a kind of legitimate "
-                 "mail and still applies")
+    # 2026-12-09 rewrite of the same two halves.
+    subordination = ("Learned threat signals below follow the same "
+                     "subordination: none may junk a RULE 1\nauthenticated real "
+                     "organization")
+    exception = ("A USER\nPREFERENCE rule is different: it is the recipient's "
+                 "own choice not to receive a\nkind of mail and applies even to "
+                 "a real, authenticated sender.")
     assert subordination in prompt
     assert exception in prompt
     # Positioned between the heading and the {learned_signals} placeholder.
@@ -2875,7 +2880,7 @@ from datetime import datetime, timezone, timedelta  # noqa: E402
 
 def _dry_run_filter_harness(monkeypatch, *, uids=None, msg_data=None,
                             dry_run=True, pending=None, analysis_text=None,
-                            api_raises=False, blacklist=None):
+                            api_raises=False, blacklist=None, model="x"):
     """Drive spam_filter.run_filter(force=True) with all IO/network mocked.
 
     Returns a dict of call-recording spies so a test can assert which
@@ -2907,7 +2912,7 @@ def _dry_run_filter_harness(monkeypatch, *, uids=None, msg_data=None,
     cfg = {
         "filter": {"dry_run": dry_run, "confidence_threshold": 0.85,
                    "max_emails_per_run": 50, "log_level": "INFO"},
-        "anthropic": {"api_key": "", "model": "x", "max_tokens": 1},
+        "anthropic": {"api_key": "", "model": model, "max_tokens": 1},
         "smtp": {"host": "smtp.example.com", "username": "owner@example.com",
                  "from_address": "owner@example.com"},
         "summary": {"recipient_address": "owner@example.com"},
@@ -3141,9 +3146,18 @@ def test_dry_run_defers_sfid_reply_no_mark_seen(monkeypatch):
     assert calls["classify_email"] == 0
 
 
-def test_temperature_pinned_fp_analysis_sends_temperature_zero(monkeypatch):
-    """Determinism: the False Positive analysis API call must pin
-    temperature=0 so the same forwarded FP yields the same analysis."""
+@pytest.mark.parametrize("model,expect_temp", [
+    # Older model that accepts temperature (not an upgraded default id).
+    ("claude-sonnet-4-5", True),
+    # Old default id: upgraded to claude-haiku-5-5, which never gets it.
+    ("claude-haiku-4-5-20251001", False),
+    ("claude-haiku-5-5", False),
+])
+def test_temperature_pinned_fp_analysis_sends_temperature_zero(
+        monkeypatch, model, expect_temp):
+    """Determinism: the False Positive analysis API call pins temperature=0
+    so the same forwarded FP yields the same analysis — on older models
+    only (2026-12-09: current models reject sampling params)."""
     # No decisions.log lookup — force None so nothing touches disk.
     monkeypatch.setattr(spam_filter, "lookup_decision", lambda *a, **k: None)
     msg_data = {
@@ -3161,14 +3175,27 @@ def test_temperature_pinned_fp_analysis_sends_temperature_zero(monkeypatch):
         "_mime_msg": None,
     }
     calls = _dry_run_filter_harness(
-        monkeypatch, uids=[b"1"], msg_data=msg_data, dry_run=False)
+        monkeypatch, uids=[b"1"], msg_data=msg_data, dry_run=False,
+        model=model)
     assert len(calls["messages_create_kwargs"]) == 1
-    assert calls["messages_create_kwargs"][0].get("temperature") == 0
+    kw = calls["messages_create_kwargs"][0]
+    assert kw["model"] == spam_filter.upgrade_model_id(model)
+    if expect_temp:
+        assert kw.get("temperature") == 0
+    else:
+        assert "temperature" not in kw
 
 
-def test_temperature_pinned_fp_followup_sends_temperature_zero(monkeypatch):
-    """Determinism: the SFID follow-up API call must pin temperature=0 so a
-    given conversation state yields the same follow-up answer."""
+@pytest.mark.parametrize("model,expect_temp", [
+    ("claude-sonnet-4-5", True),
+    ("claude-haiku-4-5-20251001", False),
+    ("claude-haiku-5-5", False),
+])
+def test_temperature_pinned_fp_followup_sends_temperature_zero(
+        monkeypatch, model, expect_temp):
+    """Determinism: the SFID follow-up API call pins temperature=0 so a given
+    conversation state yields the same follow-up answer — on older models
+    only (2026-12-09: current models reject sampling params)."""
     from datetime import datetime as _dt, timedelta as _tdlt
     pending = {"conversations": [{
         "id": "SFID-TESTFU01",
@@ -3188,9 +3215,14 @@ def test_temperature_pinned_fp_followup_sends_temperature_zero(monkeypatch):
     }
     calls = _dry_run_filter_harness(
         monkeypatch, uids=[b"1"], msg_data=msg_data, dry_run=False,
-        pending=pending)
+        pending=pending, model=model)
     assert len(calls["messages_create_kwargs"]) == 1
-    assert calls["messages_create_kwargs"][0].get("temperature") == 0
+    kw = calls["messages_create_kwargs"][0]
+    assert kw["model"] == spam_filter.upgrade_model_id(model)
+    if expect_temp:
+        assert kw.get("temperature") == 0
+    else:
+        assert "temperature" not in kw
 
 
 def test_dry_run_report_rebucket(tmp_path, monkeypatch):
@@ -3790,11 +3822,18 @@ def test_temperature_pinned_classify_email_sends_temperature_zero():
         "auth_results": "", "received_spf": "", "dkim_signature": "",
         "x_spam_flag": "", "x_spam_status": "", "message_id": "",
     }
+    # 2026-12-09: temperature is sent only to OLDER models that accept it.
     spam_filter.classify_email(
-        _FakeClient(), "system", md, "test-model", 256, logger
+        _FakeClient(), "system", md, "claude-haiku-4-5-20251001", 256, logger
     )
     assert len(captured) == 1
     assert captured[0].get("temperature") == 0
+    # A current model (or an unknown id) never receives it.
+    for m in ("claude-haiku-5-5", "test-model"):
+        captured.clear()
+        spam_filter.classify_email(_FakeClient(), "system", md, m, 256, logger)
+        assert len(captured) == 1
+        assert "temperature" not in captured[0]
 
 
 def test_s7_reply_to_trailing_semicolon_no_false_mismatch():
@@ -3962,7 +4001,9 @@ def test_m2_delete_uses_uid_expunge():
 
 
 def test_m3_client_kwargs(monkeypatch):
-    """M3: Anthropic client must be created with timeout=60.0 and max_retries=4."""
+    """M3: Anthropic client must be created with timeout=180.0 (raised from
+    60.0 on 2026-12-09: current models think before answering) and
+    max_retries=4."""
     import spam_filter
     import anthropic
 
@@ -3985,7 +4026,7 @@ def test_m3_client_kwargs(monkeypatch):
 
     spam_filter.classify_eml_offline(raw, {"signals": {}}, api_key="sk-test")
 
-    assert captured.get("timeout") == 60.0, f"Expected timeout=60.0, got {captured.get('timeout')}"
+    assert captured.get("timeout") == 180.0, f"Expected timeout=180.0, got {captured.get('timeout')}"
     assert captured.get("max_retries") == 4, f"Expected max_retries=4, got {captured.get('max_retries')}"
 
 
@@ -4513,14 +4554,20 @@ def test_curate_carve_out_rendered_in_prompt_offline():
     # "USER PREFERENCE (curate)" line; if that branch is removed, the refinement
     # renders as a "LEARNED THREAT PATTERN" instead and this assertion fails.
     assert "USER PREFERENCE (curate): Political fundraising asking for donations" in prompt
-    assert "chosen NOT to receive this kind of LEGITIMATE mail" in prompt
+    assert ("the owner approved this rule: they do not want this kind of "
+            "mail, even when it is legitimate") in prompt
 
-    # (b) The RULE-1 carve-out sentence baked into BASE_SYSTEM_PROMPT. This phrase
-    # appears ONLY in that subordination sentence; if the curate EXCEPTION is
-    # removed, curate stops overriding RULE-1 and this assertion fails.
-    assert ("an explicit USER PREFERENCE (curate) rule reflects the recipient's "
-            "own choice not to receive a kind of legitimate mail and still "
-            "applies") in prompt
+    # (b) The RULE-1 carve-out sentence baked into BASE_SYSTEM_PROMPT (2026-12-09
+    # wording). If the curate EXCEPTION is removed, curate stops overriding
+    # RULE-1 and this assertion fails.
+    assert ("A USER\nPREFERENCE rule is different: it is the recipient's own "
+            "choice not to receive a\nkind of mail and applies even to a real, "
+            "authenticated sender.") in prompt
+    # (c) 2026-12-09: with a rendered curate rule, STEP 0 puts the owner's
+    # rules first, right after the priority header.
+    assert spam_filter.STEP_0_TEXT in prompt
+    assert prompt.index(spam_filter.STEP_0_TEXT) < prompt.index(
+        spam_filter._RULE_1_ANCHOR)
 
 
 # ---------------------------------------------------------------------------

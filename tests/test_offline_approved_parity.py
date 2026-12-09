@@ -65,7 +65,8 @@ def _capture_prompt(monkeypatch):
     captured = {}
 
     def _fake_once(client, system_prompt, user_message, model, max_tokens,
-                   logger, site="classify", min_cacheable_tokens=None):
+                   logger, site="classify", min_cacheable_tokens=None,
+                   effort=None):
         captured["system"] = system_prompt
         captured["user"] = user_message
         return ({"decision": "NOT_SPAM", "confidence": 0.10,

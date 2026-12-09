@@ -1386,3 +1386,72 @@ def html_to_text(html: str) -> str:
     except Exception:
         pass
     return text.strip()
+
+
+# ---------------------------------------------------------------------------
+# Model policy (2026-12-09 accuracy audit) — shared by the filter, the learner
+# and the daily report so every API call follows the same rules.
+# ---------------------------------------------------------------------------
+# Shipped defaults moved from Haiku 4.5 / Sonnet 4.6 to the current generation:
+# Haiku 5.5 screens every email (better instruction following, ~10x cheaper per
+# token than Haiku 4.5) and Sonnet 5.5 gives the second opinion (cheaper per
+# token than Sonnet 4.6). Older installs carry the previous default ids pinned
+# in config.json, so upgrade_model_id() maps exactly those ids to their
+# successors wherever a model id is read; any other id (a deliberate choice of
+# some other model) is used as written.
+DEFAULT_SCREEN_MODEL = "claude-haiku-5-5"
+DEFAULT_CONFIRM_MODEL = "claude-sonnet-5-5"
+_LEGACY_MODEL_UPGRADES = {
+    "claude-haiku-4-5-20251001": DEFAULT_SCREEN_MODEL,
+    "claude-haiku-4-5": DEFAULT_SCREEN_MODEL,
+    "claude-sonnet-4-6": DEFAULT_CONFIRM_MODEL,
+    # The dashboard's "Opus only" choice used to store this id.
+    "claude-opus-4-7": "claude-opus-5-5",
+}
+# Effort for the classification calls (current-generation models only; older
+# models reject the parameter and never receive it).
+DEFAULT_SCREEN_EFFORT = "medium"
+DEFAULT_CONFIRM_EFFORT = "medium"
+_VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def upgrade_model_id(model) -> str:
+    """Map a previous shipped-default model id to its current successor;
+    anything else (including empty) is returned unchanged."""
+    if not isinstance(model, str):
+        return model
+    return _LEGACY_MODEL_UPGRADES.get(model.strip(), model)
+
+
+def model_accepts_temperature(model: str) -> bool:
+    """True only for the older models that accept ``temperature``. Every
+    current-generation model 400-rejects non-default sampling parameters, so
+    they are simply not sent (the prompt + structured output pin the format)."""
+    m = (model or "").strip().lower()
+    return m.startswith(("claude-3", "claude-haiku-4", "claude-sonnet-4",
+                         "claude-opus-4-0", "claude-opus-4-1",
+                         "claude-opus-4-5", "claude-opus-4-6"))
+
+
+def model_accepts_effort(model: str) -> bool:
+    """True for models that take ``output_config.effort``."""
+    m = (model or "").strip().lower()
+    return bool(re.match(
+        r"claude-(haiku-5|sonnet-5|opus-5|opus-4-[78]|fable|mythos)", m))
+
+
+def sampling_kwargs(model: str) -> dict:
+    """Keyword arguments pinning determinism where the model allows it."""
+    return {"temperature": 0} if model_accepts_temperature(model) else {}
+
+
+def first_text_block(response) -> str | None:
+    """The first text block's text. Current models can open a response with
+    ``thinking`` blocks, so content[0] is not necessarily the answer."""
+    for b in (getattr(response, "content", None) or []):
+        if getattr(b, "type", None) in ("thinking", "redacted_thinking"):
+            continue
+        t = getattr(b, "text", None)
+        if isinstance(t, str):
+            return t
+    return None

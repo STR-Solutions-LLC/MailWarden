@@ -24,6 +24,27 @@ from . import keychain_store
 from . import paths
 
 
+# Model defaults and the previous-default upgrade map — DUPLICATED from the
+# engine's utils.py (the app package cannot import the payload at module load).
+# Keep the two in step; tests/test_accuracy_audit_app_2026_12.py checks it.
+DEFAULT_SCREEN_MODEL = "claude-haiku-5-5"
+DEFAULT_CONFIRM_MODEL = "claude-sonnet-5-5"
+LEGACY_MODEL_UPGRADES = {
+    "claude-haiku-4-5-20251001": DEFAULT_SCREEN_MODEL,
+    "claude-haiku-4-5": DEFAULT_SCREEN_MODEL,
+    "claude-sonnet-4-6": DEFAULT_CONFIRM_MODEL,
+    "claude-opus-4-7": "claude-opus-5-5",
+}
+
+
+def upgrade_model_id(model):
+    """Map a previous default model id to its successor (as the engine does at
+    run time); anything else is returned unchanged."""
+    if not isinstance(model, str):
+        return model
+    return LEGACY_MODEL_UPGRADES.get(model.strip(), model)
+
+
 def now_iso() -> str:
     return datetime.now().isoformat()
 
@@ -74,13 +95,12 @@ DEFAULT_CONFIG: dict = {
         # (Matt's decision, 2026-07-02); `model` is retained and used only
         # when classify_mode == "single".
         "classify_mode": "cascade",
-        "model": "claude-haiku-4-5-20251001",
-        "screen_model": "claude-haiku-4-5-20251001",
-        "confirm_model": "claude-sonnet-4-6",
-        # Cap on the classifier's completion tokens. The engine reads this via
-        # api_config with a fallback of 500 (spam_filter.run_filter, the
-        # api_config.get("max_tokens", 500) read); this default keeps the two in
-        # lockstep.
+        "model": DEFAULT_SCREEN_MODEL,
+        "screen_model": DEFAULT_SCREEN_MODEL,
+        "confirm_model": DEFAULT_CONFIRM_MODEL,
+        # Cap on the classifier's completion tokens. The engine applies a floor
+        # (CLASSIFY_MIN_MAX_TOKENS, 8000) because current models think before
+        # answering, so this legacy value only matters if it is set higher.
         "max_tokens": 500,
     },
     "filter": {

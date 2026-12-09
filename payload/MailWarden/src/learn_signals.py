@@ -34,6 +34,9 @@ import os
 import re
 import sys
 import tempfile
+
+from utils import (DEFAULT_SCREEN_MODEL, upgrade_model_id, sampling_kwargs,
+                   first_text_block)
 import traceback
 from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
@@ -1189,14 +1192,14 @@ def call_claude(prompt: str, api_config: dict,
                 logger: logging.Logger,
                 system: str = LEARNER_SYSTEM) -> dict | None:
     client = anthropic.Anthropic(api_key=api_config.get("api_key", ""))
-    model = api_config.get("model", "claude-haiku-4-5-20251001")
+    model = upgrade_model_id(api_config.get("model") or DEFAULT_SCREEN_MODEL)
     for attempt in range(3):
         try:
             logger.info(f"API call: model={model} site=learner")
             resp = client.messages.create(
                 model=model,
-                max_tokens=4000,
-                temperature=0,
+                max_tokens=16000,
+                **sampling_kwargs(model),
                 system=system,
                 messages=[{"role": "user", "content": prompt}],
             )
@@ -1211,8 +1214,7 @@ def call_claude(prompt: str, api_config: dict,
                          if getattr(b, "type", None) == "text"), None)
             if text is None:
                 # Tolerate SDK/mock blocks that expose .text without a typed kind.
-                text = next((b.text for b in (resp.content or [])
-                             if isinstance(getattr(b, "text", None), str)), None)
+                text = first_text_block(resp)
             if text is None:
                 logger.error("Learner API response had no text content block")
                 return None

@@ -113,7 +113,14 @@ def test_default_config_prompt_is_byte_identical_after_migration():
 
     assert changed is False            # nothing to migrate
     assert before == after             # byte-identical
-    assert "[R-" not in after and "matched_rules" not in after
+    # 2026-12-09: the base response-format example always lists an empty
+    # "matched_rules" field; what must stay absent with shipped defaults is
+    # every optional block: rule ids, the attribution instruction, STEP 0 and
+    # RULE 0 / RULE 0 (WHITELIST).
+    assert "[R-" not in after
+    assert spam_filter._ATTRIBUTION_INSTRUCTION not in after
+    assert spam_filter.STEP_0_TEXT not in after
+    assert "RULE 0" not in after
     assert "- LEARNED SOFT SIGNAL:" in after  # defaults still render as before
 
 

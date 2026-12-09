@@ -21,6 +21,8 @@ Run with the test venv:
 import sys
 import os
 
+import pytest
+
 SRC = os.path.join(os.path.dirname(__file__), "..", "payload", "MailWarden", "src")
 sys.path.insert(0, os.path.abspath(SRC))
 APP = os.path.join(os.path.dirname(__file__), "..", "app")
@@ -354,12 +356,25 @@ def test_classifier_prompt_spam_refinement_unchanged():
 def test_classifier_prompt_legit_is_conditional_on_auth():
     # A legitimate rule must NOT be an absolute whitelist — it must stay
     # conditional so a later phishing look-alike isn't rescued by it.
+    # 2026-12-09: the condition now lives once, in the single LEARNED
+    # LEGITIMATE PATTERNS preamble line that precedes every legitimate rule.
     signals = {"signals": {}, "ai_refinements": [
         {"id": "R3", "status": "active", "verdict": "legitimate",
          "headline": "HL", "rationale": "RT"}]}
     out = spam_filter.build_classifier_prompt(signals)
-    line = [l for l in out.splitlines() if "LEARNED LEGITIMATE PATTERN" in l][0]
-    assert "unless" in line.lower()
+    lines = out.splitlines()
+    pre_i = [i for i, l in enumerate(lines)
+             if l.startswith("- LEARNED LEGITIMATE PATTERNS (")]
+    rule_i = [i for i, l in enumerate(lines)
+              if "LEARNED LEGITIMATE PATTERN: HL" in l]
+    assert len(pre_i) == 1 and len(rule_i) == 1
+    assert pre_i[0] < rule_i[0]
+    preamble = lines[pre_i[0]]
+    assert ("is NOT_SPAM unless the SERVER-VERIFIED AUTHENTICATION block "
+            "shows impersonation or spoofing") in preamble
+    assert "Use each pattern ONLY for those senders." in preamble
+    # The rule line carries the headline only (no rationale).
+    assert lines[rule_i[0]] == "- [R3] LEARNED LEGITIMATE PATTERN: HL"
 
 
 def _teach_ex(reason=""):
@@ -588,7 +603,11 @@ def test_classifier_renders_curate_as_user_preference():
          "rationale": "User is done with these."}]}
     out = spam_filter.build_classifier_prompt(signals, account_name=None)
     assert "USER PREFERENCE (curate): Republican fundraising solicitations" in out
-    assert "not bad-actor spam" in out
+    # 2026-12-09 wording: a preference about legitimate mail, read by purpose.
+    assert ("they do not want this kind of mail, even when it is "
+            "legitimate") in out
+    assert "User is done with these." in out  # rationale still appended
+    assert spam_filter.STEP_0_TEXT in out      # owner's rules checked first
     assert "LEARNED THREAT PATTERN" not in out
 
 
@@ -608,10 +627,15 @@ def test_base_prompt_has_whole_context_directive():
     out = spam_filter.build_classifier_prompt({"signals": {}, "ai_refinements": []})
     assert "RULE 4 — JUDGE THE WHOLE EMAIL IN CONTEXT" in out
     flat = out.lower().replace("\n", " ")
-    assert "never move an authenticated" in flat
-    # The directive must STRENGTHEN, not contradict: hard signals + blacklist
-    # still block, and RULE 2 phishing is still caught.
-    assert "still block" in flat and "rule 2 phishing" in flat
+    # 2026-12-09 wording.
+    assert "never move a real, authenticated sender to junk" in flat
+    assert "over a single keyword without corroborating context" in flat
+    # The directive must not contradict the junk paths: RULE 2 (authenticated
+    # but not who it claims / a spam operation) and the hard signals remain.
+    assert ("rule 2 — authenticated, but the sender is not who or what it "
+            "claims") in flat
+    assert "## hard signals — strong spam indicators" in flat
+    assert flat.index("rule 2 —") < flat.index("rule 4 —")
 
 
 def test_call_claude_accepts_system_override():
@@ -834,9 +858,17 @@ def _stub_anthropic_capturing(resp, captured):
     return _Client
 
 
-def test_temperature_pinned_call_claude_sends_temperature_zero(monkeypatch):
-    """Determinism: the learner's call_claude must pin temperature=0 so signal
-    proposals are reproducible run-to-run."""
+@pytest.mark.parametrize("model,expect_temp", [
+    ("claude-sonnet-4-5", True),            # older model: pinned to 0
+    ("claude-haiku-4-5-20251001", False),   # old default -> upgraded, none
+    ("claude-haiku-5-5", False),            # current model: never sent
+    ("m", False),                           # unknown id: never sent
+])
+def test_temperature_pinned_call_claude_sends_temperature_zero(
+        monkeypatch, model, expect_temp):
+    """Determinism: the learner's call_claude pins temperature=0 so signal
+    proposals are reproducible run-to-run — on older models only
+    (2026-12-09: current models reject sampling params)."""
     import types
     import logging
     captured = []
@@ -845,10 +877,14 @@ def test_temperature_pinned_call_claude_sends_temperature_zero(monkeypatch):
         usage=None)
     monkeypatch.setattr(learn_signals.anthropic, "Anthropic",
                         _stub_anthropic_capturing(resp, captured))
-    learn_signals.call_claude("p", {"api_key": "k", "model": "m"},
+    learn_signals.call_claude("p", {"api_key": "k", "model": model},
                               logging.getLogger("t"))
     assert len(captured) == 1
-    assert captured[0].get("temperature") == 0
+    assert captured[0]["model"] == spam_filter.upgrade_model_id(model)
+    if expect_temp:
+        assert captured[0].get("temperature") == 0
+    else:
+        assert "temperature" not in captured[0]
 
 
 def test_w9_salvages_json_wrapped_in_prose(monkeypatch):

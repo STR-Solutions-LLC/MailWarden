@@ -42,9 +42,9 @@ from . import validators
 # Labels are Matt's approved final wording — do not edit without approval.
 MODEL_CHOICES = [
     ("Two-model double-check (recommended)", "cascade", None),
-    ("Claude Haiku only — cheapest", "single", "claude-haiku-4-5-20251001"),
-    ("Claude Sonnet only — more accurate, costs more", "single", "claude-sonnet-4-6"),
-    ("Claude Opus only — most accurate, most expensive", "single", "claude-opus-4-7"),
+    ("Claude Haiku only — cheapest", "single", config_io.DEFAULT_SCREEN_MODEL),
+    ("Claude Sonnet only — more accurate, costs more", "single", config_io.DEFAULT_CONFIRM_MODEL),
+    ("Claude Opus only — most accurate, most expensive", "single", "claude-opus-5-5"),
 ]
 
 # Advisory shown under the mode dropdown. Matt's approved final wording.
@@ -2266,11 +2266,12 @@ class CheckEmailTab(ttk.Frame):
             # answer matches what the live filter actually does. In cascade
             # mode the screen model is anthropic.screen_model, not .model.
             classify_mode = anthro.get("classify_mode", "cascade")
-            confirm_model = anthro.get("confirm_model", "claude-sonnet-4-6")
+            confirm_model = (anthro.get("confirm_model")
+                             or config_io.DEFAULT_CONFIRM_MODEL)
             if classify_mode == "cascade":
-                model = anthro.get("screen_model") or "claude-haiku-4-5-20251001"
+                model = anthro.get("screen_model") or config_io.DEFAULT_SCREEN_MODEL
             else:
-                model = anthro.get("model") or "claude-haiku-4-5-20251001"
+                model = anthro.get("model") or config_io.DEFAULT_SCREEN_MODEL
             threshold = (cfg.get("filter", {}) or {}).get(
                 "confidence_threshold", 0.85)
 
@@ -2741,7 +2742,8 @@ class CheckEmailTab(ttk.Frame):
         anthro = cfg.get("anthropic", {}) or {}
         api_key = os.environ.get("ANTHROPIC_API_KEY", "") \
             or anthro.get("api_key", "") or ""
-        model = anthro.get("model") or "claude-haiku-4-5-20251001"
+        model = config_io.upgrade_model_id(
+            anthro.get("model") or config_io.DEFAULT_SCREEN_MODEL)
         # Only the Claude paths (protect, block_like_this) need a key.
         needs_claude = curate_mechanism != "block_sender"
         if needs_claude and not api_key:
@@ -3720,9 +3722,10 @@ class UnwantedCategoriesTab(ttk.Frame):
         api_key = os.environ.get("ANTHROPIC_API_KEY", "") \
             or anthro.get("api_key", "") or ""
         if anthro.get("classify_mode", "cascade") == "cascade":
-            model = anthro.get("screen_model") or "claude-haiku-4-5-20251001"
+            model = anthro.get("screen_model") or config_io.DEFAULT_SCREEN_MODEL
         else:
-            model = anthro.get("model") or "claude-haiku-4-5-20251001"
+            model = anthro.get("model") or config_io.DEFAULT_SCREEN_MODEL
+        model = config_io.upgrade_model_id(model)
         # Advisory breadth check on a worker thread so the UI never freezes.
         # FAIL OPEN: any problem -> add the rule anyway (handled downstream).
         self._busy = True
@@ -4253,10 +4256,13 @@ class SettingsTab(ttk.Frame):
         # Keychain (advanced) group: shown ONLY at the keychain backend (§7.2/
         # §8/§12.8). Hidden in the dark config-backend beta (byte-identical UI).
         self._refresh_keychain_group(config)
-        default_model = "claude-haiku-4-5-20251001"
+        default_model = config_io.DEFAULT_SCREEN_MODEL
         anthro = config.get("anthropic", {})
         classify_mode = anthro.get("classify_mode", "cascade")
-        current_model = anthro.get("model", default_model)
+        # A saved previous-default id (e.g. Sonnet 4.6) still selects its
+        # menu entry, now pointing at the successor model.
+        current_model = config_io.upgrade_model_id(
+            anthro.get("model", default_model))
         if classify_mode == "cascade":
             self._model_var.set(
                 next(l for l, m, v in MODEL_CHOICES if m == "cascade"))
