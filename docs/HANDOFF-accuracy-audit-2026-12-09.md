@@ -89,3 +89,19 @@ about. Single-model modes skip the second check."
 ## How to talk to Matt
 Follow `~/.claude/CLAUDE.md`: short plain-English reports (~120 words), no file names
 or code in prose to him, one question per message with usage, options, recommendation.
+
+## Matt's ruling 2026-12-09 (later): WHITELIST ALWAYS WINS
+Put side by side with the July ruling (audit 2026-07-06 Part A/B: an active curate rule
+outranks APPROVE-sourced whitelist addresses and domain-whitelist entries, which are
+routed to the AI with RULE_0W_TEXT). Matt chose: anyone on the whitelist is always
+delivered, even when a written rule matches. NOT BUILT YET. Code touch points:
+run_filter gate 1 (`addr_is_approve and account_curate_active`) and gate 4
+(`if account_curate_active`), the same two in classify_eml_offline, and the
+`whitelist_curate_active` prompt splice (RULE_0W_TEXT). Open scope questions found
+while scoping (to put to Matt one at a time):
+1. Ship 1.9.0 as built and do this in 1.9.1, or hold 1.9.0 for it? (recommend 1.9.1)
+2. Written rules that compile to block-list entries (gates 2/3) already beat a
+   DOMAIN whitelist entry (gate 4 runs after them). Does "whitelist always wins"
+   cover these too?
+3. RULE 0 (approved_senders domains from APPROVE, AI-screened) also lets a curate
+   rule junk ("the owner's own rule outranks their earlier approval"). Same ruling?
