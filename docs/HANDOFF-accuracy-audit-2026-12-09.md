@@ -114,7 +114,7 @@ while scoping (to put to Matt one at a time):
   clause (d) removed; STEP 0 says skip when an OWNER-APPROVED block is present — BUILT.
 - Release-notes replacement bullet approved. Copy edits made under this ruling and still
   needing Matt's OK before release: dashboard rule-save disclosure ("Senders on your allow
-  list are still delivered.") and help "How it decides" Steps 1-2.
+  list are still delivered.") and help "How it decides" Steps 1-2 — APPROVED. Standing rule: wording that only makes false text true is self-approved.
 - No live-email testing (Matt unavailable for Keychain prompts).
 - Review of the pure-whitelist commit fixed: teach-"legitimate" warning now silent for a
   whitelisted sender; STEP 0's approved-sender exception spliced (after the heading)
@@ -124,3 +124,9 @@ while scoping (to put to Matt one at a time):
   compiled to an exact sender/keyword block entry still junks that approved sender at
   gates 2/3 before the AI. Does "written rules never remove approved senders" cover
   these exact-match block entries too?
+- RESOLVED (Matt "Agree", 2026-12-09): approved senders also win over a written rule's
+  exact block entries (gates 2/3, live + offline) — BUILT via _rule_block_spares_approved
+  (entry provenance "rule" + verified approved sender per _match_approved_domain).
+  Hand-typed blocks still beat approvals. Known limit (rare-cases log): check_blacklist
+  returns only the first matching entry, so a sender matched by BOTH a rule entry and a
+  hand-typed entry is judged by whichever matches first.

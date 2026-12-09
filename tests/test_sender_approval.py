@@ -1493,3 +1493,81 @@ def test_run_filter_domain_whitelist_beats_block_entries(monkeypatch, block):
     assert calls["classify_email"] == 0
     calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={})
     assert calls["execute_spam_action"] == 1
+
+
+# --- Matt 2026-12-09: a written rule's exact block entry never junks an
+# owner-APPROVED (verified) sender; hand-typed blocks still apply. ---
+_AR_PASS = ("mx.example.net; dkim=pass header.d=shop.test; "
+            "spf=pass smtp.mailfrom=shop.test; dmarc=pass header.from=shop.test")
+
+
+def _rule_bl():
+    return spam_filter._ensure_list_sets({
+        "addresses": [], "display_names": [],
+        "domains": [{"value": "shop.test", "scope": "all",
+                     "provenance": [{"id": "R-1", "scope": "all"}]}],
+        "subject_keywords": [{"value": "fundraiser", "scope": "all",
+                              "provenance": [{"id": "R-1", "scope": "all"}]}]})
+
+
+def _typed_bl():
+    return spam_filter._ensure_list_sets({
+        "addresses": [], "display_names": [], "domains": ["shop.test"],
+        "subject_keywords": ["fundraiser"]})
+
+
+def _md(auth=_AR_PASS):
+    return {"from_email": "news@shop.test", "auth_results": auth,
+            "received_spf": "", "dkim_signature": ""}
+
+
+def test_rule_block_spares_verified_approved_sender():
+    auth = spam_filter._auth_for_msg(_md())
+    assert spam_filter.is_authenticated_brand_matched(auth), auth
+    f = spam_filter._rule_block_spares_approved
+    assert f(_rule_bl(), "domain", "shop.test", _md(), {"shop.test"}) == "shop.test"
+    assert f(_rule_bl(), "subject_keyword", "fundraiser", _md(),
+             {"shop.test"}) == "shop.test"
+
+
+def test_rule_block_does_not_spare_typed_unapproved_or_unverified():
+    f = spam_filter._rule_block_spares_approved
+    # hand-typed block always applies
+    assert f(_typed_bl(), "domain", "shop.test", _md(), {"shop.test"}) == ""
+    assert f(_typed_bl(), "subject_keyword", "fundraiser", _md(),
+             {"shop.test"}) == ""
+    # not approved
+    assert f(_rule_bl(), "domain", "shop.test", _md(), set()) == ""
+    # From claims the approved domain but isn't verified (spoof)
+    assert f(_rule_bl(), "domain", "shop.test", _md(auth=""), {"shop.test"}) == ""
+
+
+def test_build_user_message_auth_unchanged_by_helper():
+    # build_user_message now calls _auth_for_msg; its approved block still fires.
+    md = dict(_mwr_msg(subject="s", body="b", from_email="news@shop.test"))
+    md["auth_results"] = _AR_PASS
+    assert "OWNER-APPROVED SENDER" in spam_filter.build_user_message(
+        md, approved_domains={"shop.test"})
+
+
+@pytest.mark.parametrize("block", ["blacklist", "keyword"])
+def test_run_filter_rule_block_spares_approved_sender(monkeypatch, block):
+    if block == "blacklist":
+        monkeypatch.setattr(spam_filter, "check_blacklist",
+                            lambda *a, **k: ("domain", "shop.test"))
+    else:
+        monkeypatch.setattr(spam_filter, "check_subject_keywords",
+                            lambda *a, **k: "fundraiser")
+    md = _mwr_msg(subject="fundraiser night", body="ordinary text",
+                  from_email="p@shop.test")
+    # Spared -> no gate-2/3 junk; the message goes on to classification.
+    monkeypatch.setattr(spam_filter, "_rule_block_spares_approved",
+                        lambda *a, **k: "shop.test")
+    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={})
+    assert calls["classify_email"] == 1
+    # Not spared (hand-typed / not approved) -> junked at the gate, no AI.
+    monkeypatch.setattr(spam_filter, "_rule_block_spares_approved",
+                        lambda *a, **k: "")
+    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={})
+    assert calls["execute_spam_action"] == 1
+    assert calls["classify_email"] == 0

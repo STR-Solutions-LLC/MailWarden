@@ -5641,6 +5641,61 @@ def _format_sender_history_line(record: dict, from_domain: str,
     return line
 
 
+def _auth_for_msg(msg_data: dict) -> dict:
+    """The authentication summary build_user_message shows the model (single
+    source, so the prompt's OWNER-APPROVED block and the gate-2/3 written-rule
+    exemption below judge "approved + verified" identically)."""
+    raw_from_email = msg_data.get('from_email', '') or ''
+    from_domain = raw_from_email.split('@', 1)[1] if '@' in raw_from_email else ''
+    return summarize_authentication({
+        "Authentication-Results": msg_data.get("auth_results", ""),
+        "Received-SPF":           msg_data.get("received_spf", ""),
+        "DKIM-Signature":         msg_data.get("dkim_signature", ""),
+    }, from_domain=from_domain,
+        locally_verified=_locally_verified_dkim(msg_data))
+
+
+_BLOCK_MATCH_FIELDS = {"address": "addresses", "domain": "domains",
+                       "display_name": "display_names",
+                       "subject_keyword": "subject_keywords"}
+
+
+def _rule_block_spares_approved(blacklist: dict, match_kind: str,
+                                match_value: str, msg_data: dict,
+                                approved_domains) -> str:
+    """Matt 2026-12-09: a written (Unwanted Categories) rule never removes a
+    sender the owner APPROVED — including the rule's exact block-list /
+    subject-keyword entries enforced at gates 2/3 before the AI.
+
+    Returns the approved domain when the gate-2/3 hit came from an entry a
+    written rule owns (provenance "rule") AND the sender is owner-approved and
+    cryptographically verified (the same _match_approved_domain check as the
+    prompt's OWNER-APPROVED block, so a spoofed From never qualifies). Returns
+    "" otherwise, so the block applies. Hand-typed blocks always apply.
+    Fail-closed to "" (block applies) on any error."""
+    if not approved_domains or not match_kind:
+        return ""
+    try:
+        field = _BLOCK_MATCH_FIELDS.get(match_kind)
+        if not field:
+            return ""
+        strip_at = field == "domains"
+        mv = (match_value or "").strip().lower()
+        if strip_at:
+            mv = mv.lstrip("@")
+        entry = None
+        for e in (blacklist or {}).get(field, []) or []:
+            ev = _blocklist_value_of(e, strip_at=strip_at)
+            if ev and (ev == mv or (strip_at and mv.endswith("." + ev))):
+                entry = e
+                break
+        if _entry_provenance_kind(entry) != "rule":
+            return ""
+        return _match_approved_domain(_auth_for_msg(msg_data), approved_domains)
+    except Exception:
+        return ""
+
+
 def _match_approved_domain(auth: dict, approved_domains) -> str:
     """The owner-approved domain that a cryptographically authenticated,
     brand-matched message aligns with — or "" when none / not authenticated.
@@ -5744,12 +5799,7 @@ def build_user_message(msg_data: dict, approved_domains: set = None,
     # --- Authentication block (trusted, outside <untrusted_email>) ----------
     raw_from_email = msg_data.get('from_email', '') or ''
     from_domain = raw_from_email.split('@', 1)[1] if '@' in raw_from_email else ''
-    auth = summarize_authentication({
-        "Authentication-Results": msg_data.get("auth_results", ""),
-        "Received-SPF":           msg_data.get("received_spf", ""),
-        "DKIM-Signature":         msg_data.get("dkim_signature", ""),
-    }, from_domain=from_domain,
-        locally_verified=_locally_verified_dkim(msg_data))
+    auth = _auth_for_msg(msg_data)
     auth_block = _format_authentication_block(auth, msg_data)
 
     # --- Owner-approved sender block (trusted, outside <untrusted_email>) ---
@@ -6903,10 +6953,18 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
                 # PB1: honor block-list scope for this account (None when the caller
                 # didn't pass account_name -> every entry applies, unchanged behavior).
                 bt, bv = check_blacklist(from_header, bl, account_name=account_name)
+                # Matt 2026-12-09: a written rule's block entry spares an
+                # owner-approved sender (same check as the live loop).
+                if bt and _rule_block_spares_approved(bl, bt, bv, msg_data,
+                                                      approved_domains):
+                    bt = None
                 if bt:
                     list_match, list_decision = {"kind": "blacklist_%s" % bt, "value": bv}, "JUNK"
                 else:
                     kw = check_subject_keywords(subject, bl, account_name=account_name)
+                    if kw and _rule_block_spares_approved(
+                            bl, "subject_keyword", kw, msg_data, approved_domains):
+                        kw = None
                     if kw:
                         list_match, list_decision = {"kind": "subject_keyword", "value": kw}, "JUNK"
         if list_match:
@@ -11010,6 +11068,19 @@ USER'S FOLLOW-UP:
                     bl_match_type, bl_match_value = check_blacklist(
                         from_header_raw, blacklist,
                         account_name=account.get("username", ""))
+                    # Matt 2026-12-09: a written rule's block entry never junks
+                    # an owner-approved (verified) sender; it goes on to the AI,
+                    # where RULE 0 / STEP 0 deliver it. Hand-typed blocks apply.
+                    if bl_match_type and not whitelisted_sender:
+                        _spared = _rule_block_spares_approved(
+                            blacklist, bl_match_type, bl_match_value,
+                            msg_data, approved_domains)
+                        if _spared:
+                            logger.info(
+                                f"  Written-rule block ({bl_match_type}: "
+                                f"\"{bl_match_value}\") skipped — sender "
+                                f"approved ({_spared})")
+                            bl_match_type = None
                     # not whitelisted_sender: an address-whitelisted sender routed
                     # to the AI (gate 1) keeps its trump over the blacklist.
                     if bl_match_type and not whitelisted_sender:
@@ -11053,6 +11124,15 @@ USER'S FOLLOW-UP:
                     kw_match = check_subject_keywords(
                         msg_data.get("subject", ""), blacklist,
                         account_name=account.get("username", ""))
+                    if kw_match and not whitelisted_sender:
+                        _spared = _rule_block_spares_approved(
+                            blacklist, "subject_keyword", kw_match,
+                            msg_data, approved_domains)
+                        if _spared:
+                            logger.info(
+                                f"  Written-rule subject block \"{kw_match}\" "
+                                f"skipped — sender approved ({_spared})")
+                            kw_match = None
                     # not whitelisted_sender: a gate-1 routed address keeps trump.
                     if kw_match and not whitelisted_sender:
                         total_spam += 1
