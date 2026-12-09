@@ -5678,6 +5678,11 @@ def _typed_only_blacklist(blacklist: dict) -> dict:
     while hand-typed blocks still apply. Re-running the normal checks on this
     copy answers "would a hand-typed entry still block this?" across every kind
     (address, domain incl. parent domains, display name, keyword) and scope."""
+    _keys = ("addresses", "domains", "display_names", "subject_keywords")
+    if not any(k in (blacklist or {}) for k in _keys):
+        # Only prebuilt lookup sets, no raw entries to judge: fail closed
+        # (every block still applies).
+        return blacklist
     raw = {k: [e for e in ((blacklist or {}).get(k) or [])
                if _entry_provenance_kind(e) != "rule"]
            for k in ("addresses", "domains", "display_names", "subject_keywords")}

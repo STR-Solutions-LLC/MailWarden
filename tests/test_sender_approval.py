@@ -1566,6 +1566,18 @@ def test_verified_approved_domain_spoof_proof():
                       "dmarc=pass header.from=evil.test"), {"shop.test"}) == ""
 
 
+def test_typed_only_blacklist_fails_closed_without_raw_lists():
+    sets_only = {"_domains_set": {"shop.test"}}
+    assert spam_filter._typed_only_blacklist(sets_only) is sets_only
+
+
+def test_typed_only_blacklist_keeps_scope():
+    t = spam_filter._typed_only_blacklist(_bl_of(
+        domains=[_rule("shop.test"),
+                 {"value": "other.test", "scope": ["a@example.com"]}]))
+    assert t["_domains_scope"] == {"other.test": ["a@example.com"]}
+
+
 def test_typed_only_blacklist_drops_rule_entries_only():
     t = spam_filter._typed_only_blacklist(_bl_of(
         domains=[_rule("shop.test"), "other.test"],
@@ -1591,6 +1603,8 @@ def test_typed_only_blacklist_drops_rule_entries_only():
     # rule address hit + hand-typed display-name block
     (_bl_of(addresses=[_rule("news@em.shop.test")], display_names=["news"]),
      "hello", "junk"),
+    # rule keyword listed before a hand-typed keyword in the same subject
+    (_bl_of(subject_keywords=[_rule("gala"), "raffle"]), "gala raffle", "junk"),
 ])
 def test_offline_rule_blocks_vs_approved_sender(monkeypatch, bl, subject, expect):
     res = _offline_lists(monkeypatch, bl, {"shop.test"}, subject=subject)
@@ -1598,6 +1612,7 @@ def test_offline_rule_blocks_vs_approved_sender(monkeypatch, bl, subject, expect
         assert res["decided_by"] == "lists" and res["final_decision"] == "JUNK"
     else:
         assert res.get("decided_by") != "lists", res
+        assert res["final_decision"] != "JUNK", res
 
 
 def test_offline_rule_block_applies_when_not_approved_or_spoofed(monkeypatch):
@@ -1619,6 +1634,13 @@ def test_build_user_message_auth_unchanged_by_helper():
     (_bl_of(subject_keywords=[_rule("fundraiser")]), "fundraiser night", False),
     (_bl_of(domains=["shop.test"]), "hello", True),
     (_bl_of(addresses=[_rule("p@shop.test")], domains=["shop.test"]), "hello", True),
+    (_bl_of(subject_keywords=[_rule("gala"), "raffle"]), "gala raffle", True),
+    (_bl_of(display_names=["owner"], domains=[_rule("shop.test")]), "hello", True),
+    # live loop honors scope: a hand-typed entry scoped to ANOTHER account
+    # doesn't block here (offline has no account, so every entry applies).
+    (_bl_of(domains=[_rule("shop.test"),
+                     {"value": "shop.test", "scope": ["other@example.com"]}]),
+     "hello", False),
 ])
 def test_run_filter_rule_block_vs_approved_sender_end_to_end(monkeypatch, bl,
                                                              subject, junk):

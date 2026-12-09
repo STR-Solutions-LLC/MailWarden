@@ -135,3 +135,9 @@ while scoping (to put to Matt one at a time):
   entry of any kind/scope still blocks an approved sender (the "first match only"
   limit above no longer applies). Noted, unchanged (existing behavior): an approved
   sender can still be junked by a pre-classifier hard signal / DNSBL at gate 5.
+- Rare-cases log (not built): if the owner hand-types in the Dashboard Lists tab (or
+  imports) a block value a written rule already owns, the tab says "Already blocked" and
+  the entry stays rule-owned — so an approved sender at that value is still spared.
+  Reached only by: rule blocks X, owner approved a sender at X, then also hand-types X.
+- Pre-existing, noted: when the same block value appears twice with different scopes,
+  the first entry's scope wins (_normalize_block_entries).
