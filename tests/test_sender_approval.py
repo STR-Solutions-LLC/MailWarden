@@ -191,7 +191,8 @@ def _fresh_token_store(token="abc123", entries=None):
 def _approve_harness(monkeypatch, *, msg_data, dry_run=False,
                      sender_is_owner=True, auth_ok=True,
                      approvals_store=None, add_returns=True,
-                     add_wl_returns=True, whitelist=None):
+                     add_wl_returns=True, whitelist=None,
+                     blacklist=None, approved=None):
     """Drive spam_filter.run_filter(force=True) with all IO/network mocked
     (modeled on test_fixes._dry_run_filter_harness), instrumented for the
     APPROVE branch.
@@ -244,11 +245,16 @@ def _approve_harness(monkeypatch, *, msg_data, dry_run=False,
                                               "_addresses_set": set(),
                                               "_domains_set": set()}))
     monkeypatch.setattr(spam_filter, "load_blacklist",
-                        lambda logger: {"addresses": [], "domains": [],
-                                        "display_names": [],
-                                        "subject_keywords": []})
+                        lambda logger: (spam_filter._ensure_list_sets(blacklist)
+                                        if blacklist else
+                                        {"addresses": [], "domains": [],
+                                         "display_names": [],
+                                         "subject_keywords": []}))
     monkeypatch.setattr(spam_filter, "load_approved_senders",
-                        lambda logger: {"domains": [], "_domains_set": set()})
+                        lambda logger: ({"domains": sorted(approved),
+                                         "_domains_set": set(approved)}
+                                        if approved else
+                                        {"domains": [], "_domains_set": set()}))
     monkeypatch.setattr(spam_filter, "detect_conflicts",
                         lambda wl, bl, logger: [])
     monkeypatch.setattr(spam_filter, "load_token_usage", lambda: {})
@@ -1521,53 +1527,109 @@ def _md(auth=_AR_PASS):
             "received_spf": "", "dkim_signature": ""}
 
 
-def test_rule_block_spares_verified_approved_sender():
-    auth = spam_filter._auth_for_msg(_md())
-    assert spam_filter.is_authenticated_brand_matched(auth), auth
-    f = spam_filter._rule_block_spares_approved
-    assert f(_rule_bl(), "domain", "shop.test", _md(), {"shop.test"}) == "shop.test"
-    assert f(_rule_bl(), "subject_keyword", "fundraiser", _md(),
-             {"shop.test"}) == "shop.test"
+_RULE = [{"id": "R-1", "scope": "all"}]
 
 
-def test_rule_block_does_not_spare_typed_unapproved_or_unverified():
-    f = spam_filter._rule_block_spares_approved
-    # hand-typed block always applies
-    assert f(_typed_bl(), "domain", "shop.test", _md(), {"shop.test"}) == ""
-    assert f(_typed_bl(), "subject_keyword", "fundraiser", _md(),
-             {"shop.test"}) == ""
-    # not approved
-    assert f(_rule_bl(), "domain", "shop.test", _md(), set()) == ""
-    # From claims the approved domain but isn't verified (spoof)
-    assert f(_rule_bl(), "domain", "shop.test", _md(auth=""), {"shop.test"}) == ""
+def _bl_of(**kw):
+    base = {"addresses": [], "domains": [], "display_names": [],
+            "subject_keywords": []}
+    base.update(kw)
+    return base
+
+
+def _rule(v):
+    return {"value": v, "scope": "all", "provenance": _RULE}
+
+
+def _offline_lists(monkeypatch, bl, approved, auth=_AR_PASS, subject="hello"):
+    # Received "by" the host that wrote the A-R, so it is the trusted one.
+    raw = (f"Received: from out.shop.test by mx.example.net; "
+           f"Tue, 8 Dec 2026 10:00:00 +0000\r\n"
+           f"From: News <news@em.shop.test>\r\nTo: me@example.com\r\n"
+           f"Subject: {subject}\r\nAuthentication-Results: {auth}\r\n"
+           f"Message-ID: <x@em.shop.test>\r\n\r\nordinary text\r\n").encode()
+    monkeypatch.setattr(spam_filter, "classify_email",
+                        lambda *a, **k: {"decision": "NOT_SPAM",
+                                         "confidence": 0.95, "signals_hit": []})
+    return spam_filter.classify_eml_offline(
+        raw, {"signals": {}}, api_key="", whitelist={}, blacklist=bl,
+        approved_domains=approved)
+
+
+def test_verified_approved_domain_spoof_proof():
+    f = spam_filter._verified_approved_domain
+    assert f(_md(), {"shop.test"}) == "shop.test"
+    assert f(_md(), set()) == ""
+    assert f(_md(auth=""), {"shop.test"}) == ""
+    # authenticated, but to a different domain than the From claims
+    assert f(_md(auth="mx.example.net; dkim=pass header.d=evil.test; "
+                      "dmarc=pass header.from=evil.test"), {"shop.test"}) == ""
+
+
+def test_typed_only_blacklist_drops_rule_entries_only():
+    t = spam_filter._typed_only_blacklist(_bl_of(
+        domains=[_rule("shop.test"), "other.test"],
+        subject_keywords=[_rule("fundraiser"), "lottery"]))
+    assert t["_domains_set"] == {"other.test"}
+    assert t["_subject_keywords_lower"] == ["lottery"]
+
+
+@pytest.mark.parametrize("bl,subject,expect", [
+    # rule-owned domain / address / display name / keyword: spared
+    (_bl_of(domains=[_rule("shop.test")]), "hello", "deliver"),
+    (_bl_of(addresses=[_rule("news@em.shop.test")]), "hello", "deliver"),
+    (_bl_of(display_names=[_rule("news")]), "hello", "deliver"),
+    (_bl_of(subject_keywords=[_rule("fundraiser")]), "fundraiser", "deliver"),
+    # hand-typed entries of each kind still block
+    (_bl_of(domains=["shop.test"]), "hello", "junk"),
+    (_bl_of(subject_keywords=["fundraiser"]), "fundraiser", "junk"),
+    # rule parent domain listed BEFORE a hand-typed subdomain: typed wins (1A)
+    (_bl_of(domains=[_rule("shop.test"), "em.shop.test"]), "hello", "junk"),
+    # rule address hit hides a hand-typed domain block: typed wins (1B)
+    (_bl_of(addresses=[_rule("news@em.shop.test")], domains=["shop.test"]),
+     "hello", "junk"),
+    # rule address hit + hand-typed display-name block
+    (_bl_of(addresses=[_rule("news@em.shop.test")], display_names=["news"]),
+     "hello", "junk"),
+])
+def test_offline_rule_blocks_vs_approved_sender(monkeypatch, bl, subject, expect):
+    res = _offline_lists(monkeypatch, bl, {"shop.test"}, subject=subject)
+    if expect == "junk":
+        assert res["decided_by"] == "lists" and res["final_decision"] == "JUNK"
+    else:
+        assert res.get("decided_by") != "lists", res
+
+
+def test_offline_rule_block_applies_when_not_approved_or_spoofed(monkeypatch):
+    bl = _bl_of(domains=[_rule("shop.test")])
+    assert _offline_lists(monkeypatch, bl, set())["final_decision"] == "JUNK"
+    assert _offline_lists(monkeypatch, bl, {"shop.test"},
+                          auth="")["final_decision"] == "JUNK"
 
 
 def test_build_user_message_auth_unchanged_by_helper():
-    # build_user_message now calls _auth_for_msg; its approved block still fires.
     md = dict(_mwr_msg(subject="s", body="b", from_email="news@shop.test"))
     md["auth_results"] = _AR_PASS
     assert "OWNER-APPROVED SENDER" in spam_filter.build_user_message(
         md, approved_domains={"shop.test"})
 
 
-@pytest.mark.parametrize("block", ["blacklist", "keyword"])
-def test_run_filter_rule_block_spares_approved_sender(monkeypatch, block):
-    if block == "blacklist":
-        monkeypatch.setattr(spam_filter, "check_blacklist",
-                            lambda *a, **k: ("domain", "shop.test"))
-    else:
-        monkeypatch.setattr(spam_filter, "check_subject_keywords",
-                            lambda *a, **k: "fundraiser")
-    md = _mwr_msg(subject="fundraiser night", body="ordinary text",
-                  from_email="p@shop.test")
-    # Spared -> no gate-2/3 junk; the message goes on to classification.
-    monkeypatch.setattr(spam_filter, "_rule_block_spares_approved",
-                        lambda *a, **k: "shop.test")
-    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={})
-    assert calls["classify_email"] == 1
-    # Not spared (hand-typed / not approved) -> junked at the gate, no AI.
-    monkeypatch.setattr(spam_filter, "_rule_block_spares_approved",
-                        lambda *a, **k: "")
-    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={})
-    assert calls["execute_spam_action"] == 1
-    assert calls["classify_email"] == 0
+@pytest.mark.parametrize("bl,subject,junk", [
+    (_bl_of(domains=[_rule("shop.test")]), "hello", False),
+    (_bl_of(subject_keywords=[_rule("fundraiser")]), "fundraiser night", False),
+    (_bl_of(domains=["shop.test"]), "hello", True),
+    (_bl_of(addresses=[_rule("p@shop.test")], domains=["shop.test"]), "hello", True),
+])
+def test_run_filter_rule_block_vs_approved_sender_end_to_end(monkeypatch, bl,
+                                                             subject, junk):
+    md = dict(_mwr_msg(subject=subject, body="ordinary text",
+                       from_email="p@shop.test"))
+    md["auth_results"] = _AR_PASS
+    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
+                             blacklist=bl, approved={"shop.test"})
+    assert calls["execute_spam_action"] == (1 if junk else 0)
+    # Control: not approved -> the rule block junks it.
+    if not junk:
+        calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
+                                 blacklist=bl, approved=None)
+        assert calls["execute_spam_action"] == 1

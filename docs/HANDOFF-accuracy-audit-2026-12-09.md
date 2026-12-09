@@ -130,3 +130,8 @@ while scoping (to put to Matt one at a time):
   Hand-typed blocks still beat approvals. Known limit (rare-cases log): check_blacklist
   returns only the first matching entry, so a sender matched by BOTH a rule entry and a
   hand-typed entry is judged by whichever matches first.
+- Review of 06ec119 fixed: the exemption now re-runs the normal block checks on a
+  hand-typed-only copy of the blacklist (_typed_only_blacklist), so any hand-typed
+  entry of any kind/scope still blocks an approved sender (the "first match only"
+  limit above no longer applies). Noted, unchanged (existing behavior): an approved
+  sender can still be junked by a pre-classifier hard signal / DNSBL at gate 5.

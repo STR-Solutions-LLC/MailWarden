@@ -1017,24 +1017,3 @@ def test_m13_derived_counter_counts_only_examples_that_yield_a_signal(
         "a run that yields only new patterns must still persist the counter (M13)")
     assert captured["merge"][0]["derived_increment"] == 2, (
         "derived_from_examples must count the 2 new patterns, not all 3 examples")
-
-
-def test_lists_rule_block_spares_approved_sender_offline(monkeypatch):
-    # Matt 2026-12-09: offline path mirrors the live loop.
-    bl = _bl(addresses=["promo@evil.com"])
-    monkeypatch.setattr(spam_filter, "_rule_block_spares_approved",
-                        lambda *a, **k: "evil.com")
-    monkeypatch.setattr(spam_filter, "classify_email",
-                        lambda *a, **k: {"decision": "NOT_SPAM",
-                                         "confidence": 0.9, "signals_hit": []})
-    res = spam_filter.classify_eml_offline(
-        RAW_NORMAL, SIGNALS, api_key="", whitelist=_wl(), blacklist=bl,
-        approved_domains={"evil.com"})
-    assert res.get("decided_by") != "lists"
-    monkeypatch.setattr(spam_filter, "_rule_block_spares_approved",
-                        lambda *a, **k: "")
-    res = spam_filter.classify_eml_offline(
-        RAW_NORMAL, SIGNALS, api_key="", whitelist=_wl(), blacklist=bl,
-        approved_domains={"evil.com"})
-    assert res["final_decision"] == "JUNK"
-    assert res["decided_by"] == "lists"
