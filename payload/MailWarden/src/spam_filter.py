@@ -565,7 +565,8 @@ def load_whitelist(logger: logging.Logger) -> dict:
         # strings (legacy/hand-typed) OR APPROVE-sourced dicts (Part B) — extract
         # the value tolerantly, and record which values are APPROVE-sourced so
         # gate 1 can let an owner curate rule outrank a prior APPROVE while a
-        # hand-typed entry still trumps.
+        # hand-typed entry still trumps (only when WHITELIST_YIELDS_TO_CURATE is
+        # True — off since Matt's 2026-12-09 "whitelist always wins" ruling).
         _addrs = data.get("addresses", [])
         data["_addresses_set"] = {v for v in (_whitelist_addr_value(a) for a in _addrs) if v}
         data["_addresses_approve_set"] = {
@@ -677,7 +678,9 @@ def add_whitelist_address(address: str, logger: logging.Logger) -> bool:
     APPROVE-sourced trust apart from a deliberately hand-typed one. Only the
     APPROVE-sourced kind yields to an active owner curate rule (the owner's own
     rule outranks their earlier approval); hand-typed entries keep absolute
-    trump. Existing plain-string entries on disk are untouched."""
+    trump. That yielding applies only when WHITELIST_YIELDS_TO_CURATE is True
+    (off since Matt's 2026-12-09 "whitelist always wins" ruling). Existing
+    plain-string entries on disk are untouched."""
     a = (address or "").strip().lower()
     if not a or "@" not in a:
         return False
@@ -4785,6 +4788,14 @@ RULE_0_SUBORDINATION_LINE = (
     "cryptographically-verified sender; only RULE 0's own three override "
     "conditions may."
 )
+# Matt's ruling 2026-12-09 ("whitelist always wins"): anyone on the whitelist is
+# always delivered, even when a written (curate) rule matches. This REVERSES the
+# 2026-07-06 Part A/B ruling (curate rule outranks APPROVE-sourced / domain
+# whitelist entries). Kept as one switch so the old routing stays testable; while
+# False, no whitelisted sender is routed to the AI and RULE_0W_TEXT is never
+# spliced.
+WHITELIST_YIELDS_TO_CURATE = False
+
 # Audit 2026-07-06 Part A/B: the whitelist twin of RULE 0. Spliced in ONLY when
 # the account has an active in-scope curate rule (see build_classifier_prompt),
 # so a domain-whitelisted (gate 4) or APPROVE-sourced address-whitelisted (gate
@@ -4932,7 +4943,11 @@ def _account_has_active_ai_curate(signals: dict, account_name: str = None) -> bo
     category rule. When one exists we must route approved-sender mail through
     the AI so the rule can fire. Deterministic-only curate rules are excluded:
     their exact tokens/senders are enforced at the keyword/blacklist gate, which
-    runs BEFORE the skip, so they need no bypass."""
+    runs BEFORE the skip, so they need no bypass.
+
+    Since Matt's 2026-12-09 "whitelist always wins" ruling every caller gates
+    this with WHITELIST_YIELDS_TO_CURATE (False), so whitelisted senders are no
+    longer routed through the AI for curate rules."""
     for r in (signals.get("ai_refinements", []) or []):
         if r.get("status", "active") != "active":
             continue
@@ -6822,7 +6837,8 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
     # trusted value (address or domain) for that block. No curate rule ->
     # byte-identical to before (the eval config has none, keeping it hermetic).
     whitelisted_sender = ""
-    curate_active = _account_has_active_ai_curate(signals, account_name)
+    curate_active = (WHITELIST_YIELDS_TO_CURATE
+                     and _account_has_active_ai_curate(signals, account_name))
 
     # Deterministic allow/block lists (Phase 1a). Applied here so the offline
     # path (the --classify-eml CLI harness and the dashboard "Check an Email"
@@ -8244,8 +8260,9 @@ def run_filter(force: bool = False):
         # (email) — NOT the display name, so an inbox-scoped curate rule actually
         # fires. account_curate_active gates both the RULE 0 (WHITELIST) splice
         # and the gate-1/gate-4 routing below.
-        account_curate_active = _account_has_active_ai_curate(
-            signals, account.get("username", ""))
+        account_curate_active = (
+            WHITELIST_YIELDS_TO_CURATE and _account_has_active_ai_curate(
+            signals, account.get("username", "")))
         system_prompt = build_classifier_prompt(
             signals, account.get("username", ""),
             approvals_active=bool(approved_domains),
@@ -10654,8 +10671,9 @@ USER'S FOLLOW-UP:
                             # whitelist from the refreshed approved set — RULE 0
                             # then matches the OWNER-APPROVED block already
                             # emitted for later mail in this same run.
-                            account_curate_active = _account_has_active_ai_curate(
-                                signals, account.get("username", ""))
+                            account_curate_active = (
+                                WHITELIST_YIELDS_TO_CURATE and _account_has_active_ai_curate(
+                                signals, account.get("username", "")))
                             system_prompt = build_classifier_prompt(
                                 signals, account.get("username", ""),
                                 approvals_active=bool(approved_domains),
@@ -10802,8 +10820,9 @@ USER'S FOLLOW-UP:
                             # mirroring the per-account build above.
                             if rules_changed:
                                 signals = load_signals()
-                                account_curate_active = _account_has_active_ai_curate(
-                                    signals, account.get("username", ""))
+                                account_curate_active = (
+                                    WHITELIST_YIELDS_TO_CURATE and _account_has_active_ai_curate(
+                                    signals, account.get("username", "")))
                                 system_prompt = build_classifier_prompt(
                                     signals, account.get("username", ""),
                                     approvals_active=bool(approved_domains),
@@ -10892,8 +10911,9 @@ USER'S FOLLOW-UP:
                     # Highest priority — nothing can override
                     wl_addr_match = check_whitelist_address_only(from_header_raw, whitelist)
                     if wl_addr_match:
-                        # Part B: an APPROVE-sourced exact address yields to the
-                        # owner's own curate rule (their rule outranks their
+                        # Part B (only when WHITELIST_YIELDS_TO_CURATE is True —
+                        # off since Matt's 2026-12-09 ruling): an APPROVE-sourced
+                        # exact address yields to the owner's own curate rule (their rule outranks their
                         # earlier APPROVE); a hand-typed/legacy string entry keeps
                         # ABSOLUTE trump and is never routed.
                         addr_is_approve = wl_addr_match.lower() in whitelist.get(
@@ -11008,7 +11028,9 @@ USER'S FOLLOW-UP:
                     wl_match = (check_whitelist(from_header_raw, whitelist)
                                 if not whitelisted_sender else None)
                     if wl_match:
-                        # Audit 2026-07-06 Part A: the owner's OWN category
+                        # Audit 2026-07-06 Part A (only when
+                        # WHITELIST_YIELDS_TO_CURATE is True — off since Matt's
+                        # 2026-12-09 ruling): the owner's OWN category
                         # (curate) rule OUTRANKS a domain-whitelist entry. When an
                         # active in-scope curate rule exists, route this message
                         # to the AI (carrying an OWNER-WHITELISTED block) so a

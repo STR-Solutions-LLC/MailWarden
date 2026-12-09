@@ -1408,3 +1408,38 @@ def test_case_b_rescued_domain_bypasses_pre_classifier(monkeypatch):
                              whitelist=wl)
     assert calls["execute_spam_action"] == 0
     assert calls["classify_email"] == 0
+
+
+# --- Matt's ruling 2026-12-09: WHITELIST ALWAYS WINS, live loop (run_filter) ---
+# With an active curate rule on the account, an APPROVE-sourced whitelisted
+# address and a domain-whitelisted sender are delivered without any AI call.
+# Control: with the legacy switch on, the same mail is routed to the AI.
+
+def _wl_approve_addr():
+    return {"domains": [], "addresses": [{"value": "p@shop.test",
+                                          "provenance": "approve"}],
+            "_addresses_set": {"p@shop.test"},
+            "_addresses_approve_set": {"p@shop.test"}, "_domains_set": set()}
+
+
+def _wl_domain():
+    return {"domains": ["shop.test"], "addresses": [],
+            "_addresses_set": set(), "_addresses_approve_set": set(),
+            "_domains_set": {"shop.test"}}
+
+
+@pytest.mark.parametrize("wl_factory", [_wl_approve_addr, _wl_domain])
+def test_run_filter_whitelist_always_wins_over_curate(monkeypatch, wl_factory):
+    monkeypatch.setattr(spam_filter, "_account_has_active_ai_curate",
+                        lambda *a, **k: True)
+    md = _mwr_msg(subject="weekend sale", body="ordinary text",
+                  from_email="p@shop.test")
+    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
+                             whitelist=wl_factory())
+    assert calls["classify_email"] == 0
+    assert calls["execute_spam_action"] == 0
+
+    monkeypatch.setattr(spam_filter, "WHITELIST_YIELDS_TO_CURATE", True)
+    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
+                             whitelist=wl_factory())
+    assert calls["classify_email"] == 1
