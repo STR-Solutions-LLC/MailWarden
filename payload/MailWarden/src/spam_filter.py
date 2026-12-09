@@ -4775,12 +4775,10 @@ RULE_0_TEXT = (
     "soft or learned signal — none may junk this message. The ONLY things that "
     "may still override are: (a) a link whose domain is unrelated to the "
     "approved sender, (b) an explicit request to send money or credentials to "
-    "an unrelated party, (c) evidence the sender is forged or impersonated "
-    "rather than the approved domain, or (d) the message clearly matches an "
-    "explicit USER PREFERENCE (curate) rule listed below in which the owner "
-    "asked NOT to receive this kind of legitimate mail — the owner's own rule "
-    "outranks their earlier approval of the sender, so junk it. Absent one of "
-    "those four, return NOT_SPAM."
+    "an unrelated party, or (c) evidence the sender is forged or impersonated "
+    "rather than the approved domain. USER PREFERENCE (curate) rules do NOT "
+    "apply to an owner-approved sender: the owner chose to receive it. "
+    "Absent one of those three, return NOT_SPAM."
 )
 RULE_0_SUBORDINATION_LINE = (
     "These hard signals — and every learned signal further below — are likewise "
@@ -4860,6 +4858,9 @@ STEP_0_TEXT = (
     "- Authentication, brand match, sender history and a familiar sender show "
     "only that the sender is real. None of them is evidence that the owner "
     "wants this kind of mail, and none of them protects a matching email.\n"
+    "- If an \"OWNER-APPROVED SENDER\" block is present above, the owner has "
+    "chosen to receive this sender's mail: USER PREFERENCE rules do not apply "
+    "to it, so skip this step.\n"
     "If the email CLEARLY matches a USER PREFERENCE rule, return SPAM (with your "
     "honest confidence that it matches), include that rule's bracketed "
     "identifier in matched_rules (when identifiers are shown), and STOP. If it "
@@ -6844,7 +6845,7 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
     # path (the --classify-eml CLI harness and the dashboard "Check an Email"
     # screen) reaches the SAME verdict as the live run_filter loop. Same
     # precedence order as run_filter:
-    #   1 address-whitelist  2 blacklist  3 subject-keyword  4 domain-whitelist
+    #   1 address-whitelist  1b domain-whitelist  2 blacklist  3 subject-keyword
     # Runs ONLY when the caller supplies the lists (backward compatible: the
     # CLI/old callers that pass neither keep the pure header-checks + AI path).
     if whitelist is not None or blacklist is not None:
@@ -6864,22 +6865,24 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
             else:
                 list_match, list_decision = {"kind": "whitelist_address", "value": wl_addr}, "PASS"
         else:
-            # PB1: honor block-list scope for this account (None when the caller
-            # didn't pass account_name -> every entry applies, unchanged behavior).
-            bt, bv = check_blacklist(from_header, bl, account_name=account_name)
-            if bt:
-                list_match, list_decision = {"kind": "blacklist_%s" % bt, "value": bv}, "JUNK"
-            else:
-                kw = check_subject_keywords(subject, bl, account_name=account_name)
-                if kw:
-                    list_match, list_decision = {"kind": "subject_keyword", "value": kw}, "JUNK"
+            # Matt 2026-12-09 ("whitelist pure and simple"): domain whitelist is
+            # checked BEFORE the blacklist / subject-keyword gates.
+            wl_dom = check_whitelist(from_header, wl)
+            if wl_dom and curate_active:
+                # Part A (switch on only): domain whitelist yields to a curate rule.
+                whitelisted_sender = wl_dom
+            elif wl_dom:
+                list_match, list_decision = {"kind": "whitelist_domain", "value": wl_dom}, "PASS"
+            if not wl_dom:
+                # PB1: honor block-list scope for this account (None when the caller
+                # didn't pass account_name -> every entry applies, unchanged behavior).
+                bt, bv = check_blacklist(from_header, bl, account_name=account_name)
+                if bt:
+                    list_match, list_decision = {"kind": "blacklist_%s" % bt, "value": bv}, "JUNK"
                 else:
-                    wl_dom = check_whitelist(from_header, wl)
-                    if wl_dom and curate_active:
-                        # Part A: domain whitelist yields to an active curate rule.
-                        whitelisted_sender = wl_dom
-                    elif wl_dom:
-                        list_match, list_decision = {"kind": "whitelist_domain", "value": wl_dom}, "PASS"
+                    kw = check_subject_keywords(subject, bl, account_name=account_name)
+                    if kw:
+                        list_match, list_decision = {"kind": "subject_keyword", "value": kw}, "JUNK"
         if list_match:
             return {
                 "from_email": msg_data.get("from_email", ""),
@@ -10936,8 +10939,46 @@ USER'S FOLLOW-UP:
                             total_evaluated += 1
                             continue
 
+                    # --- Precedence check 1b: Whitelist domain ---
+                    # Matt 2026-12-09: "Whitelist should be a whitelist, pure
+                    # and simple" — a domain-whitelist match is checked BEFORE
+                    # the blacklist and subject-keyword gates (it used to run
+                    # after them), so no block entry, hand-typed or from a
+                    # written rule, can junk a whitelisted sender.
+                    # (skipped when gate 1 already routed this address to the AI)
+                    wl_match = (check_whitelist(from_header_raw, whitelist)
+                                if not whitelisted_sender else None)
+                    if wl_match:
+                        # Audit 2026-07-06 Part A (only when
+                        # WHITELIST_YIELDS_TO_CURATE is True — off since Matt's
+                        # 2026-12-09 ruling): the owner's OWN category
+                        # (curate) rule OUTRANKS a domain-whitelist entry. When an
+                        # active in-scope curate rule exists, route this message
+                        # to the AI (carrying an OWNER-WHITELISTED block) so a
+                        # clear curate match can still junk it — skipping the
+                        # pre-classifier (gate 5), which the whitelist out-ranks.
+                        # No curate rule -> byte-identical instant delivery, no
+                        # AI cost.
+                        if account_curate_active:
+                            whitelisted_sender = wl_match
+                            logger.info(
+                                f"  WHITELISTED (domain) {wl_match} routed to AI "
+                                f"— active curate rule may still apply")
+                        else:
+                            logger.info(
+                                f"  WHITELISTED (domain): {msg_data['from_display_name']} "
+                                f"<{msg_data['from_email']}> (matched: {wl_match})"
+                            )
+                            wl_result = {"decision": "WHITELISTED", "confidence": 0.0, "signals_hit": []}
+                            action = f"No action taken — passed through (matched: {wl_match})"
+                            log_decision(account_name, msg_data, wl_result, action)
+                            _record_processed(processed, account_key,
+                                              account_processed, msg_id)
+                            total_evaluated += 1
+                            continue
+
                     # --- Precedence check 2 & 3: Blacklist address and display name ---
-                    # Blacklist beats whitelist domain. PB1: pass this account's
+                    # (Whitelist domain now runs first, gate 1b.) PB1: pass this account's
                     # username so a block scoped to one inbox doesn't block here
                     # unless it includes this account (or is "all"/legacy global).
                     bl_match_type, bl_match_value = check_blacklist(
@@ -11022,39 +11063,6 @@ USER'S FOLLOW-UP:
                                               account_processed, msg_id)
                         total_evaluated += 1
                         continue
-
-                    # --- Precedence check 4: Whitelist domain ---
-                    # (skipped when gate 1 already routed this address to the AI)
-                    wl_match = (check_whitelist(from_header_raw, whitelist)
-                                if not whitelisted_sender else None)
-                    if wl_match:
-                        # Audit 2026-07-06 Part A (only when
-                        # WHITELIST_YIELDS_TO_CURATE is True — off since Matt's
-                        # 2026-12-09 ruling): the owner's OWN category
-                        # (curate) rule OUTRANKS a domain-whitelist entry. When an
-                        # active in-scope curate rule exists, route this message
-                        # to the AI (carrying an OWNER-WHITELISTED block) so a
-                        # clear curate match can still junk it — skipping the
-                        # pre-classifier (gate 5), which the whitelist out-ranks.
-                        # No curate rule -> byte-identical instant delivery, no
-                        # AI cost.
-                        if account_curate_active:
-                            whitelisted_sender = wl_match
-                            logger.info(
-                                f"  WHITELISTED (domain) {wl_match} routed to AI "
-                                f"— active curate rule may still apply")
-                        else:
-                            logger.info(
-                                f"  WHITELISTED (domain): {msg_data['from_display_name']} "
-                                f"<{msg_data['from_email']}> (matched: {wl_match})"
-                            )
-                            wl_result = {"decision": "WHITELISTED", "confidence": 0.0, "signals_hit": []}
-                            action = f"No action taken — passed through (matched: {wl_match})"
-                            log_decision(account_name, msg_data, wl_result, action)
-                            _record_processed(processed, account_key,
-                                              account_processed, msg_id)
-                            total_evaluated += 1
-                            continue
 
                     logger.info(
                         f"  Evaluating: {msg_data['from_display_name']} "

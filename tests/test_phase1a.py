@@ -93,11 +93,18 @@ def test_lists_address_whitelist_beats_blacklist():
     assert res["list_match"]["kind"] == "whitelist_address"
 
 
-def test_lists_blacklist_beats_domain_whitelist():
-    # Block list (prec 2) must beat a domain allow (prec 4).
+def test_lists_domain_whitelist_beats_blacklist():
+    # Matt 2026-12-09 ("whitelist pure and simple"): a domain allow now beats a
+    # block-list address entry (it used to lose to it).
     res = spam_filter.classify_eml_offline(
         RAW_NORMAL, SIGNALS, api_key="",
         whitelist=_wl(domains=["evil.com"]),
+        blacklist=_bl(addresses=["promo@evil.com"]))
+    assert res["final_decision"] == "PASS"
+    assert res["list_match"]["kind"] == "whitelist_domain"
+    # Control: without the allow, the block entry still junks it.
+    res = spam_filter.classify_eml_offline(
+        RAW_NORMAL, SIGNALS, api_key="", whitelist=_wl(),
         blacklist=_bl(addresses=["promo@evil.com"]))
     assert res["final_decision"] == "JUNK"
     assert res["list_match"]["kind"] == "blacklist_address"

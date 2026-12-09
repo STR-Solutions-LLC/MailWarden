@@ -3782,8 +3782,8 @@ class UnwantedCategoriesTab(ttk.Frame):
         tokens = [e.get("value") for e in entries
                   if e.get("kind") == "subject_keyword" and e.get("value")]
         lines = ["This rule sends matching mail straight to Junk on its own — "
-                 "without asking the AI, and even for senders on your allow "
-                 "list."]
+                 "without asking the AI. Senders on your allow list are still "
+                 "delivered."]
         if senders:
             lines.append("")
             lines.append("Blocked outright: " + ", ".join(senders))

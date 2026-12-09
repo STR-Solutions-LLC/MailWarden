@@ -387,10 +387,15 @@ def test_c2_account_has_active_ai_curate_detection():
     assert spam_filter._account_has_active_ai_curate(sig([]), acct) is False
 
 
-def test_c2_rule0_carries_curate_override():
-    assert "USER PREFERENCE (curate) rule" in spam_filter.RULE_0_TEXT
-    assert "outranks their earlier approval" in spam_filter.RULE_0_TEXT
-    assert "those four" in spam_filter.RULE_0_TEXT
+def test_rule0_curate_rules_do_not_apply_to_approved_sender():
+    # Matt 2026-12-09: an owner-approved sender is not junked by a written
+    # (curate) rule (reverses audit 2026-07-06 C2's override (d)).
+    assert "outranks their earlier approval" not in spam_filter.RULE_0_TEXT
+    assert ("USER PREFERENCE (curate) rules do NOT apply to an owner-approved "
+            "sender") in spam_filter.RULE_0_TEXT
+    assert "those three" in spam_filter.RULE_0_TEXT
+    assert "OWNER-APPROVED SENDER" in spam_filter.STEP_0_TEXT
+    assert "skip this step" in spam_filter.STEP_0_TEXT
 
 
 # --- Audit 2026-07-06 C4: APPROVE on a sender at a SHARED provider must trust
@@ -1034,7 +1039,11 @@ def test_precedence_whitelist_blocks_unchanged():
     # (Part A/B), so the check is guarded — but the call itself is unchanged.
     assert "check_whitelist(from_header_raw, whitelist)" in src
     assert "# --- Precedence check 1: Whitelist specific address ---" in src
-    assert "# --- Precedence check 4: Whitelist domain ---" in src
+    assert "# --- Precedence check 1b: Whitelist domain ---" in src
+    # Matt 2026-12-09: the domain whitelist is checked BEFORE the block lists.
+    assert (src.index("# --- Precedence check 1b: Whitelist domain ---")
+            < src.index("# --- Precedence check 2 & 3: Blacklist")
+            < src.index("# --- Precedence check 3b: Subject-line keyword block"))
     # Finding #6: the APPROVE branch may WRITE the whitelist's domain tier
     # (add_whitelist_domain, Case B) but must never READ whitelist state —
     # the precedence checks above remain the only readers in run_filter.
@@ -1443,3 +1452,24 @@ def test_run_filter_whitelist_always_wins_over_curate(monkeypatch, wl_factory):
     calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
                              whitelist=wl_factory())
     assert calls["classify_email"] == 1
+
+
+@pytest.mark.parametrize("block", ["blacklist", "keyword"])
+def test_run_filter_domain_whitelist_beats_block_entries(monkeypatch, block):
+    # Matt 2026-12-09 ("whitelist pure and simple"): a block-list or subject-
+    # keyword entry (hand-typed or from a written rule) never junks a
+    # domain-whitelisted sender. Control: without the allow, it junks.
+    if block == "blacklist":
+        monkeypatch.setattr(spam_filter, "check_blacklist",
+                            lambda *a, **k: ("address", "p@shop.test"))
+    else:
+        monkeypatch.setattr(spam_filter, "check_subject_keywords",
+                            lambda *a, **k: "sale")
+    md = _mwr_msg(subject="weekend sale", body="ordinary text",
+                  from_email="p@shop.test")
+    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
+                             whitelist=_wl_domain())
+    assert calls["execute_spam_action"] == 0
+    assert calls["classify_email"] == 0
+    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={})
+    assert calls["execute_spam_action"] == 1

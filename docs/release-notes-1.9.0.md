@@ -7,7 +7,7 @@
 - **Fixed: answers cut off mid-sentence.** Some of the AI's answers were cut off before they finished, and those emails were delivered by default. Answers now always come back complete.
 
 **Your rules come first**
-- Rules you write in Unwanted Categories (for example, "remove political fundraising") are now checked before anything else, so a well-known sender can no longer slip past them.
+- Rules you write in Unwanted Categories (for example, "remove political fundraising") are now checked before anything else the AI considers, so a well-known sender can no longer slip past them. Senders on your whitelist are always delivered, even if a rule matches.
 - Patterns MailWarden learns from mail you want are now applied only to the senders they came from, instead of loosening the filter for everyone.
 
 **In our testing**, on a set of 413 labeled emails, the new version caught 182 of 186 junk emails (up from 174). In a check of 400 real inbox emails, it didn't junk a single good one.

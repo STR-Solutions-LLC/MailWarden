@@ -105,3 +105,14 @@ while scoping (to put to Matt one at a time):
    cover these too?
 3. RULE 0 (approved_senders domains from APPROVE, AI-screened) also lets a curate
    rule junk ("the owner's own rule outranks their earlier approval"). Same ruling?
+
+## Matt's rulings 2026-12-09 (latest): "Whitelist should be a whitelist, pure and simple"
+- Whitelist always wins over written rules — BUILT (switch WHITELIST_YIELDS_TO_CURATE=False).
+- Q2 yes: domain whitelist now checked BEFORE blacklist + subject-keyword gates (gate 1b),
+  live loop and offline — BUILT. Hand-typed and written-rule block entries alike.
+- Q3 yes: written (curate) rules no longer junk owner-APPROVED (RULE 0) senders — RULE 0
+  clause (d) removed; STEP 0 says skip when an OWNER-APPROVED block is present — BUILT.
+- Release-notes replacement bullet approved. Copy edits made under this ruling and still
+  needing Matt's OK before release: dashboard rule-save disclosure ("Senders on your allow
+  list are still delivered.") and help "How it decides" Steps 1-2.
+- No live-email testing (Matt unavailable for Keychain prompts).
