@@ -44,7 +44,7 @@ whitelist-order ruling still open.
   updated agreement at developer.apple.com (Account -> Agreements). Then rerun
   `./codesign/sign_and_notarize.sh dist/MailWarden.pkg` (it copies the stapled pkg to
   dist/MailWarden-1.9.0.pkg and ~/Desktop); also copy to the repo root (as 1.8.1 was).
-- Then: merge to main, push, `gh release create v1.9.0` with the notes in docs/release-notes-1.9.0-DRAFT.md AFTER Matt approves the notes
+- Then: merge to main, push, `gh release create v1.9.0` with the notes in docs/release-notes-1.9.0.md (Matt approved as written 2026-12-09) AFTER Matt approves the notes
   and the README credits line ("Opus 4.8" -> add Opus 5.5). Give Matt the link
   https://github.com/STR-Solutions-LLC/MailWarden/releases.
 - No Keychain prompts are needed for any of that.

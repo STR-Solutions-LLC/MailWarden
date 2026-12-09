@@ -47,7 +47,7 @@ Email **info@rentalist.pro**. We may reply to ask for details that help us impro
 GitHub Issues: https://github.com/STR-Solutions-LLC/MailWarden/issues
 
 ## Credits
-Published by STR Solutions, LLC. Conceived and architected by Matt Rosenberg ([linkedin.com/in/mattrosenberg](https://www.linkedin.com/in/mattrosenberg)), written with the help of Claude Code (Opus 4.8). *MailWarden is an independent product and is not affiliated with, endorsed by, or sponsored by Anthropic.*
+Published by STR Solutions, LLC. Conceived and architected by Matt Rosenberg ([linkedin.com/in/mattrosenberg](https://www.linkedin.com/in/mattrosenberg)), written with the help of Claude Code (Opus 4.8 and Opus 5.5). *MailWarden is an independent product and is not affiliated with, endorsed by, or sponsored by Anthropic.*
 
 ## License
 PolyForm Noncommercial License 1.0.0 — free for personal, educational, research, and other non-commercial use. Commercial licensing available: info@rentalist.pro. Full text: [LICENSE](LICENSE).
