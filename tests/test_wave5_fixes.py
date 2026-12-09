@@ -434,8 +434,9 @@ def test_e7_signature_is_the_wired_contract():
     # Writer D wires the dashboard call against this exact 4-arg signature.
     import inspect
     sig = inspect.signature(spam_filter._teach_legit_blacklist_warning)
+    # + whitelist (Matt 2026-12-09: a whitelisted sender gets no warning).
     assert list(sig.parameters) == ["from_header", "blacklist",
-                                    "account_name", "signals"]
+                                    "account_name", "signals", "whitelist"]
 
 
 # --------------------------------------------------------------------------- #

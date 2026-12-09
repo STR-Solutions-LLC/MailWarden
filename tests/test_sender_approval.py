@@ -394,8 +394,28 @@ def test_rule0_curate_rules_do_not_apply_to_approved_sender():
     assert ("USER PREFERENCE (curate) rules do NOT apply to an owner-approved "
             "sender") in spam_filter.RULE_0_TEXT
     assert "those three" in spam_filter.RULE_0_TEXT
-    assert "OWNER-APPROVED SENDER" in spam_filter.STEP_0_TEXT
-    assert "skip this step" in spam_filter.STEP_0_TEXT
+    # STEP 0's approved-sender exception is spliced only when approvals exist.
+    assert "OWNER-APPROVED SENDER" in spam_filter.STEP_0_APPROVED_LINE
+    assert "OWNER-APPROVED SENDER" not in spam_filter.STEP_0_TEXT
+    sig = {"signals": {}, "ai_refinements": [
+        {"id": "R-1", "status": "active", "rule_class": "curate",
+         "enforcement": "ai", "scope": "all", "headline": "no sale blasts"}]}
+    with_appr = spam_filter.build_classifier_prompt(sig, "a@x.test",
+                                                    approvals_active=True)
+    without = spam_filter.build_classifier_prompt(sig, "a@x.test",
+                                                  approvals_active=False)
+    assert spam_filter.STEP_0_APPROVED_LINE in with_appr
+    assert spam_filter.STEP_0_APPROVED_LINE not in without
+    assert spam_filter._STEP_0_HEADING in without
+
+
+def test_teach_legit_warning_silent_for_whitelisted_sender():
+    bl = spam_filter._ensure_list_sets({"addresses": ["p@shop.test"],
+                                        "domains": [], "display_names": []})
+    hdr = "Shop <p@shop.test>"
+    assert spam_filter._teach_legit_blacklist_warning(hdr, bl) != ""
+    assert spam_filter._teach_legit_blacklist_warning(
+        hdr, bl, whitelist={"domains": ["shop.test"], "addresses": []}) == ""
 
 
 # --- Audit 2026-07-06 C4: APPROVE on a sender at a SHARED provider must trust

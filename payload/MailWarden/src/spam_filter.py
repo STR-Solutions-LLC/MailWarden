@@ -1197,7 +1197,7 @@ _BLACKLIST_REMOVE_RULE_SKIPPED_BODY = (
 
 
 def _teach_legit_blacklist_warning(from_header, blacklist, account_name=None,
-                                   signals=None) -> str:
+                                   signals=None, whitelist=None) -> str:
     """If the taught-legitimate sender is STILL blocked, return the honesty
     warning; "" otherwise. Matching against the blacklist is delegated to
     check_blacklist — never re-implemented. Only sender-based blocks
@@ -1211,7 +1211,19 @@ def _teach_legit_blacklist_warning(from_header, blacklist, account_name=None,
     teach reports a clean "success" while the rule silently contradicts it. The
     curate warning names the offending rule's headline and points at its home.
     The BLACKLIST branch takes precedence when both match. Fail-open: any error
-    scanning refinements yields "" (never blocks the teach)."""
+    scanning refinements yields "" (never blocks the teach).
+
+    Matt 2026-12-09 ("whitelist pure and simple"): when ``whitelist`` is given
+    and the sender's address or domain is on it, nothing can junk the sender,
+    so there is nothing to warn about -> ""."""
+    if whitelist is not None:
+        try:
+            _wl = _ensure_list_sets(whitelist)
+            if (check_whitelist_address_only(from_header, _wl)
+                    or check_whitelist(from_header, _wl)):
+                return ""
+        except Exception:
+            pass
     match_type, match_value = check_blacklist(
         from_header, blacklist, account_name=account_name)
     if match_type:
@@ -4858,13 +4870,22 @@ STEP_0_TEXT = (
     "- Authentication, brand match, sender history and a familiar sender show "
     "only that the sender is real. None of them is evidence that the owner "
     "wants this kind of mail, and none of them protects a matching email.\n"
-    "- If an \"OWNER-APPROVED SENDER\" block is present above, the owner has "
-    "chosen to receive this sender's mail: USER PREFERENCE rules do not apply "
-    "to it, so skip this step.\n"
     "If the email CLEARLY matches a USER PREFERENCE rule, return SPAM (with your "
     "honest confidence that it matches), include that rule's bracketed "
     "identifier in matched_rules (when identifiers are shown), and STOP. If it "
     "does not clearly match, continue with the rules below exactly as written."
+)
+# Matt 2026-12-09: written (curate) rules never junk an owner-APPROVED sender.
+# Spliced right after the STEP 0 heading, and only when the account has
+# approvals (otherwise the OWNER-APPROVED block can never appear).
+STEP_0_APPROVED_LINE = (
+    "If an \"OWNER-APPROVED SENDER\" block is present above, skip this whole "
+    "step: USER PREFERENCE rules do not apply to a sender the owner approved. "
+    "Continue with the rules below.\n"
+)
+_STEP_0_HEADING = (
+    "STEP 0 — THE OWNER'S OWN UNWANTED-MAIL RULES (check this FIRST, before "
+    "every rule below).\n"
 )
 _PRIORITY_HEADER_ANCHOR = (
     "own mail server. It is trustworthy. The signal lists further below are\n"
@@ -5226,9 +5247,14 @@ def build_classifier_prompt(signals: dict, account_name: str = None,
     # prompt is byte-identical to before.
     if _account_has_prompt_curate(signals, account_name):
         assert _PRIORITY_HEADER_ANCHOR in prompt
+        step0 = STEP_0_TEXT
+        if approvals_active:
+            assert step0.startswith(_STEP_0_HEADING)
+            step0 = (_STEP_0_HEADING + STEP_0_APPROVED_LINE
+                     + step0[len(_STEP_0_HEADING):])
         prompt = prompt.replace(
             _PRIORITY_HEADER_ANCHOR,
-            _PRIORITY_HEADER_ANCHOR + "\n" + STEP_0_TEXT + "\n", 1)
+            _PRIORITY_HEADER_ANCHOR + "\n" + step0 + "\n", 1)
     return prompt.replace("{learned_signals}", learned_text)
 
 
@@ -6937,7 +6963,7 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
 
     # A hard verdict (and, pre-F2, a 3-soft stack) short-circuits before any AI
     # call — UNLESS this is a whitelisted sender routed for curate review: the
-    # whitelist out-ranks the pre-classifier (gate 4 < gate 5), so only a clear
+    # whitelist out-ranks the pre-classifier (gate 1b < gate 5), so only a clear
     # curate match (applied by the AI) may junk it.
     if pre_result["pre_classifier_verdict"] == "SPAM" and not whitelisted_sender:
         fired = pre_result["hard_signals"] + pre_result["soft_signals"]
@@ -8963,7 +8989,7 @@ Conversation ID: {sfid}
                             _fp_bl_warn = _teach_legit_blacklist_warning(
                                 fwd_data.get("original_from", ""), blacklist,
                                 account_name=account.get("username", ""),
-                                signals=signals)
+                                signals=signals, whitelist=whitelist)
                             if _fp_bl_warn:
                                 email_body += "\n\n" + _fp_bl_warn
 
@@ -11022,11 +11048,8 @@ USER'S FOLLOW-UP:
                     # treated exactly like a blacklist hit: route to the
                     # configured spam action. Placed after the address/domain/
                     # display-name blacklist (so those still log their own
-                    # match type) and before whitelist-domain — a user who
-                    # explicitly blocks a subject keyword wants it gone even
-                    # from an otherwise whitelisted domain. Address-whitelist
-                    # (precedence 1) still wins, matching the blacklist's own
-                    # precedence relative to whitelisting.
+                    # match type). Both whitelists (gates 1 and 1b) run before
+                    # it (Matt 2026-12-09: the whitelist always wins).
                     kw_match = check_subject_keywords(
                         msg_data.get("subject", ""), blacklist,
                         account_name=account.get("username", ""))
@@ -11071,7 +11094,7 @@ USER'S FOLLOW-UP:
 
                     # --- Pre-classifier signal check (saves API calls) ---
                     # Skipped entirely for a whitelisted sender routed to the AI:
-                    # the whitelist out-ranks the pre-classifier (gate 4 < gate 5),
+                    # the whitelist out-ranks the pre-classifier (gate 1b < gate 5),
                     # so a hard signal / DNSBL hit must NOT junk it here — only a
                     # clear curate match (applied by the AI) may.
                     pre_result = None
@@ -11134,7 +11157,7 @@ USER'S FOLLOW-UP:
                     # delivered without AI review. Every approved + authenticated
                     # message routes to the classifier below, which carries the
                     # OWNER-APPROVED prompt block (build_classifier_prompt with
-                    # approvals_active) and RULE 0's phishing/curate overrides —
+                    # approvals_active) and RULE 0's phishing overrides —
                     # so RULE 0's protections are live in production for approved
                     # senders. The list + pre-classifier gates above still run
                     # first, so a hard-signal junk still wins. (The old cost-skip

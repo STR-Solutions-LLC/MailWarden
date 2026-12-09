@@ -116,3 +116,11 @@ while scoping (to put to Matt one at a time):
   needing Matt's OK before release: dashboard rule-save disclosure ("Senders on your allow
   list are still delivered.") and help "How it decides" Steps 1-2.
 - No live-email testing (Matt unavailable for Keychain prompts).
+- Review of the pure-whitelist commit fixed: teach-"legitimate" warning now silent for a
+  whitelisted sender; STEP 0's approved-sender exception spliced (after the heading)
+  only when approvals exist; stale comments.
+- OPEN, for Matt (conflict between his own actions, not built): an APPROVE of an
+  AI-junked sender goes to approved_senders (not the whitelist). A written rule that
+  compiled to an exact sender/keyword block entry still junks that approved sender at
+  gates 2/3 before the AI. Does "written rules never remove approved senders" cover
+  these exact-match block entries too?

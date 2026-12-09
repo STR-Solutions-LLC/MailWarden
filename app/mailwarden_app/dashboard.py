@@ -2809,7 +2809,8 @@ class CheckEmailTab(ttk.Frame):
                         _from, _sf.load_blacklist(log),
                         account_name=CheckEmailTab._single_account_name(
                             config_io.load_config()),
-                        signals=_sf.load_signals())
+                        signals=_sf.load_signals(),
+                        whitelist=_sf.load_whitelist(log))
                     if _warn and isinstance(out, dict):
                         out["blacklist_warning"] = _warn
                 except Exception:
@@ -3770,7 +3771,8 @@ class UnwantedCategoriesTab(ttk.Frame):
         build the plain-language message. A confirmation is shown ONLY when the
         rule will block senders/subjects OUTRIGHT — deterministic_entries is
         non-empty. Those entries are enforced at gates 2/3, which run before the
-        AI and OUTRANK the allow list, so a wrong one can't be rescued; the owner
+        AI (the allow list still wins, Matt 2026-12-09), so a wrong one can't be
+        rescued by the AI; the owner
         should see exactly what goes on the block list first. Returns
         (should_confirm, message)."""
         enforcement = enforcement or {}
