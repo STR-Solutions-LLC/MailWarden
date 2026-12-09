@@ -30,7 +30,7 @@ from pathlib import Path
 
 from . import paths
 
-BUNDLED_FILTER_VERSION = "1.8.1"
+BUNDLED_FILTER_VERSION = "1.9.0"
 BUNDLED_INSTALLER_VERSION = "1.0"
 
 # Directories/files under Contents/Resources/ that we ship as payload.

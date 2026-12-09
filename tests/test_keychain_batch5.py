@@ -41,9 +41,14 @@ def test_auto_migrate_flag_flipped_on():
     assert km.build_deps().auto_enabled is True
 
 
-def test_flip_is_dev_safe_via_install_gate():
-    # On this dev box the Security framework is absent and /Applications has no
+def test_flip_is_dev_safe_via_install_gate(monkeypatch, tmp_path):
+    # On a dev box the Security framework is absent and /Applications has no
     # MailWarden — so even with auto enabled, nothing engages.
+    # Simulate a dev box explicitly: the real check reads /Applications, so on a
+    # Mac with MailWarden installed it would see the real app (2026-12-09 fix).
+    monkeypatch.setattr(ks, "APP_PATH", str(tmp_path / "no-app"))
+    monkeypatch.setattr(ks, "PY_PATH", str(tmp_path / "no-py"))
+    monkeypatch.setattr(ks, "_SECURITY_IMPORTED", False)  # real available() runs
     deps = km.build_deps()
     assert deps.available() is False
     assert deps.installed() is False

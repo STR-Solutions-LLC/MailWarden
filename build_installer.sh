@@ -22,7 +22,7 @@ DIST_DIR="$INSTALLER_ROOT/dist"
 COMPONENT_PKG="$INSTALLER_ROOT/build/MailWarden-component.pkg"
 FINAL_PKG="$DIST_DIR/MailWarden.pkg"
 APP_BUNDLE_ID="com.strsolutions.mailwarden"
-APP_VERSION="1.8.1"
+APP_VERSION="1.9.0"
 
 mkdir -p "$DIST_DIR" "$(dirname "$COMPONENT_PKG")"
 
@@ -147,7 +147,10 @@ pip install --quiet --upgrade pip "setuptools<81" wheel
 # audit a-2). Both pure-Python (no native wheels → no universal2 fusion). They
 # are NOT transitive deps of anything above, so name them explicitly or the
 # bundle ships without them and local DKIM verification / DNSBL silently no-op.
-pip install --quiet py2app rumps anthropic openpyxl dnspython dkimpy
+# anthropic pinned (2026-12-09): an unpinned install pulled SDK 2.x (new major,
+# httpx2, no `distro`), which broke py2app and was never tested. 0.107.1 is the
+# SDK the test suite and the 1.9.0 live accuracy runs used.
+pip install --quiet py2app rumps "anthropic==0.107.1" openpyxl dnspython dkimpy
 # pyobjc-framework-ServiceManagement is REQUIRED at runtime by
 # smappservice_install.py (v1.6.0 SMAppService migration). It is NOT a
 # transitive dep of rumps or any other package above, so it must be named
@@ -407,6 +410,11 @@ STAGE="$SIGN_STAGE/pkg-root"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/Applications"
 /usr/bin/ditto "$BUILT_APP" "$STAGE/Applications/MailWarden.app"
+# Every installed file must be world-readable: the .pkg installs as root, so a
+# 0600 file is unreadable to the user's app. (2026-12-09: a checkout whose files
+# had lost group/other bits produced 106 such files in the 1.9.0 build.)
+UNREADABLE="$(find "$STAGE" ! -type l ! -perm -004 | head -5)"
+[ -z "$UNREADABLE" ] || die "Files not world-readable in the package (fix with chmod -R go+rX on the source): $UNREADABLE"
 
 pkgbuild \
     --root "$STAGE" \

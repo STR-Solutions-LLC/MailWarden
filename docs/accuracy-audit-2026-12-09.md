@@ -79,6 +79,40 @@ apply the owner's written rules more faithfully; total freedom on accuracy.
   (baseline: same command in a `git worktree` of `main`). Estimated cost ≈ $15 total.
 - Not installed on the live app; no build made.
 
+## Live results (later on 2026-12-09)
+
+Key read from the Keychain with Matt's permission (`ANTHROPIC_API_KEY` set inline per
+command; never printed).
+
+**Corpus, old (main, Haiku 4.5 -> Sonnet 4.6) vs new (branch, Haiku 5.5 -> Sonnet 5.5),
+both `tools/eval_run.py --cascade`, 413 items:**
+
+| | old | new |
+|---|---|---|
+| Spam caught (of 186) | 174 (93.5%) | 182 (97.8%) |
+| Legit junked (of 182) | 0 | 1 |
+| Graymail junked (of 45) | 1 | 1 |
+
+New misses: Hilton Grand Vacations, SSA "Making Life More Affordable", VIP Products,
+ROOM gala. New FP: Pizza Today <pizzatoday@emeraldeex.com> "Boost Your Pizza Profits with
+Our Free Checklist". Reports: scratch `old.txt` / `new.txt` (not kept).
+
+**Matt's real inboxes (false-positive check, his requirement).** Script (scratch,
+`inbox_check.py`): IMAP EXAMINE read-only + BODY.PEEK, newest 200 INBOX messages of
+"Matt - Nth Monkey" and "Commerce" (parents' accounts excluded at Matt's instruction),
+each through `classify_eml_offline` (cascade, live whitelist/blacklist/approved senders
+and signals read from a scratch COPY of `~/MailWarden/memory`; no sender history, as on
+the offline path).
+- 400/400 PASS: 394 by AI, 6 by whitelist; 0 errors. 72 got the confirm model.
+- Screen model said SPAM on 7; confirm cleared 6 (Whitaker Garage Door x3 incl. an
+  appointment invite, Carepod return approval, an F Team Substack, and a Chase
+  payment-date notice from firstib@customercenter.net — Matt confirmed real). The
+  second look is what keeps these out of junk.
+- 7th: Premium★Tesla <Sales.SG@premiumtesla.com> "Fall Upgrade Event — 15% Off
+  Sitewide": both SPAM at 0.80 < 0.85 threshold -> delivered.
+- Conclusion: no false positives on Matt's real good mail; no prompt tuning indicated
+  by the inbox run.
+
 ## Open items for Matt
 
 - Approval of the dashboard advisory text, now inaccurate ("Sonnet re-checks anything
@@ -96,3 +130,30 @@ apply the owner's written rules more faithfully; total freedom on accuracy.
 - Running cost estimate: Haiku 5.5 is ~1/10 the token price of Haiku 4.5; Sonnet 5.5
   runs on more mail (second look). Expected monthly API cost roughly unchanged; to be
   measured after install.
+
+## Copy updated (Matt approved 2026-12-09: "yes, and any more that you find")
+- Dashboard advisory (`MODEL_ADVISORY_TEXT`) -> "Double-check: Haiku screens all mail;
+  Sonnet takes a second look at anything flagged junk or that Haiku is unsure about.
+  Single-model modes skip the second check." (test_cascade updated).
+- Welcome-email dashboard bullet (help_content ~444) -> same meaning.
+- Help "How it decides, in the moment" step 4 and the cost paragraph (HOW_IT_DECIDES):
+  rescue-only description replaced with the second-look behavior.
+- Code comments (config_io, spam_filter docstring) and eval_run `--cascade` help text.
+- Suite after: 1741 passed, 3 failed (same keychain three), 2 skipped.
+
+## Release 1.9.0 build notes (2026-12-09)
+- Version bumped 1.8.1 -> 1.9.0 (same four places as b2d09fa).
+- Three keychain tests assumed no MailWarden in /Applications; they now point
+  keychain_store APP_PATH/PY_PATH at nonexistent paths (and batch5 sets
+  `_SECURITY_IMPORTED` False) so the dev-box condition is explicit. Mutation-checked:
+  all three fail if `_installed()` always returns True. Suite: 1744 passed, 2 skipped.
+- Build fixes on the mini: python.org 3.12.10 installed (last 3.12 with a macOS
+  installer); `anthropic==0.107.1` pinned (unpinned pulled SDK 2.x/httpx2 and broke
+  py2app; 0.107.1 is what tests and the live runs used); source tree had lost
+  group/other read bits (106 files would have installed 0600) -> `chmod -R go+rX` on
+  app/payload/resources/scripts (codesign/ secrets left 0600) and a new build guard
+  that dies on any non-world-readable staged file.
+- The test suite writes lock files / decisions.log into payload/MailWarden/memory
+  (ignored dir; build cleans locks but the audit fails on decisions.log). Logged.
+- Built-app check: the bundle's own Python (3.12.10, anthropic 0.107.1 from the
+  bundle) classified one corpus spam -> JUNK and one personal -> PASS, ~4 s each.

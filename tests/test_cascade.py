@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # (c) 2026 STR Solutions, LLC. All rights reserved.
 """
-Two-model cascade (Step A) — screen -> confirm, rescue-only.
+Two-model cascade — screen -> confirm (rescue of screen-junk, plus the
+2026-12 second look at doubtful deliveries).
 
 Covers, with a fully mocked Anthropic client (NO paid calls):
   1. classify_email_cascade control flow: pass-through, confirmed junk,
@@ -107,8 +108,8 @@ def _cascade(client, threshold=THRESHOLD, **kw):
 # ---------------------------------------------------------------------------
 
 def test_screen_pass_never_calls_confirm():
-    """Rescue-only, structurally: when the screen delivers, the confirm model
-    is never consulted — even though it is stubbed to say SPAM."""
+    """When the screen delivers CONFIDENTLY, the confirm model is never
+    consulted — even though it is stubbed to say SPAM."""
     client = _Client({
         SCREEN: {"decision": "NOT_SPAM", "confidence": 0.9,
                  "signals_hit": [], "reasoning": "fine"},
@@ -632,8 +633,8 @@ def test_model_choices_shape_and_defaults():
         "Claude Opus only — most accurate, most expensive",
     ]
     assert dashboard.MODEL_ADVISORY_TEXT == (
-        "Double-check: Haiku screens all mail; Sonnet re-checks anything "
-        "flagged junk. Mail is junked only when both agree. Single-model "
+        "Double-check: Haiku screens all mail; Sonnet takes a second look at "
+        "anything flagged junk or that Haiku is unsure about. Single-model "
         "modes skip the second check.")
 
 

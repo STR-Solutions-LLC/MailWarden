@@ -169,7 +169,11 @@ def test_repair_on_locked_keychain_does_not_crash_and_retries(env):
     assert ks.self_mail_account() in env.fk.items
 
 
-def test_repair_is_noop_at_config_backend(env):
+def test_repair_is_noop_at_config_backend(env, monkeypatch, tmp_path):
+    # Simulate a dev box explicitly: the real check reads /Applications, so on a
+    # Mac with MailWarden installed it would see the real app (2026-12-09 fix).
+    monkeypatch.setattr(ks, "APP_PATH", str(tmp_path / "no-app"))
+    monkeypatch.setattr(ks, "PY_PATH", str(tmp_path / "no-py"))
     # Default seed is the config backend -> repair must not engage.
     before = env.disk_text()
     log = _Log()

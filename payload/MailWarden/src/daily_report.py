@@ -677,7 +677,8 @@ def build_api_usage_section(config: dict) -> list:
 
     classify_mode "cascade" is the shipped default (config_io.py DEFAULT_CONFIG
     anthropic.classify_mode) and runs two models — screen_model judges every
-    email, confirm_model re-checks anything the screen stage would junk — so
+    email, confirm_model re-checks anything the screen stage would junk and takes a
+    second look at doubtful deliveries — so
     the report names both stages instead of implying Haiku alone is deciding.
     "single" mode keeps naming the one configured model, as before."""
     anthropic_config = config.get("anthropic", {})

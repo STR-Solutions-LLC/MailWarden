@@ -6788,7 +6788,8 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
     ``classify_mode`` selects single-model ("single", default — behavior
     byte-identical to before the cascade existed) or the two-model cascade
     ("cascade": ``model`` screens, ``confirm_model`` re-judges screen-junk
-    verdicts; junked only when both agree — see classify_email_cascade).
+    verdicts — junked only when both agree — and second-looks doubtful
+    deliveries, where its own confident SPAM junks; see classify_email_cascade).
 
     Returns a dict::
 

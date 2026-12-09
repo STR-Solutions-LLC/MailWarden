@@ -47,11 +47,12 @@ MODEL_CHOICES = [
     ("Claude Opus only — most accurate, most expensive", "single", "claude-opus-5-5"),
 ]
 
-# Advisory shown under the mode dropdown. Matt's approved final wording.
+# Advisory shown under the mode dropdown. Matt's approved final wording
+# (re-approved 2026-12-09 for the second-look cascade).
 MODEL_ADVISORY_TEXT = (
-    "Double-check: Haiku screens all mail; Sonnet re-checks anything flagged "
-    "junk. Mail is junked only when both agree. Single-model modes skip the "
-    "second check."
+    "Double-check: Haiku screens all mail; Sonnet takes a second look at "
+    "anything flagged junk or that Haiku is unsure about. Single-model modes "
+    "skip the second check."
 )
 
 

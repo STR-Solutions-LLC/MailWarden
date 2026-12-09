@@ -291,8 +291,8 @@ def main():
     ap.add_argument(
         "--cascade", action="store_true",
         help="two-model cascade: --model (or shipped model) screens every "
-             "email; --confirm-model re-judges screen-junk verdicts; junked "
-             "only when both agree"
+             "email; --confirm-model re-judges screen-junk verdicts (junked "
+             "only when both agree) and second-looks doubtful deliveries"
     )
     ap.add_argument(
         "--confirm-model", default=SHIPPED_CONFIRM_MODEL,

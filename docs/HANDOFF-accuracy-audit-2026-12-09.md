@@ -30,7 +30,13 @@ around it. Ask Matt how he wants to supply the key for testing (e.g. he exports
 `ANTHROPIC_API_KEY` himself in the shell he starts Claude Code from, or approves a
 permission rule). Both eval paths read `$ANTHROPIC_API_KEY` first.
 
-## Next steps, in order
+## Update (same day, later session)
+Steps 1-3 DONE — results in the audit doc "Live results". Corpus 174 -> 182 of 186 spam
+caught, 0 -> 1 legit junked (Pizza Today). Matt's two inboxes: 0 of 400 would be junked.
+Copy approved and updated (see audit doc). Next: Matt's go-ahead to commit/build/install;
+whitelist-order ruling still open.
+
+## Next steps, in order (original)
 1. Get the key arrangement from Matt (one plain question; cost estimate ≈ $15 for the
    corpus run, before + after).
 2. Catch-rate check on the corpus, old vs new:

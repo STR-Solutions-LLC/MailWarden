@@ -88,7 +88,8 @@ DEFAULT_CONFIG: dict = {
         "api_key": "",
         # classify_mode "cascade" = two-model double-check: screen_model
         # judges every email; confirm_model re-judges anything the screen
-        # would junk, and mail is junked only when both agree (rescue-only).
+        # would junk (junked only when both agree) and takes a second look at
+        # doubtful deliveries (may junk on its own confident SPAM).
         # "single" runs `model` on every email like pre-cascade releases.
         # load_config's _deep_merge back-fills these keys onto older saved
         # configs, so ALL existing installs move to the cascade on upgrade

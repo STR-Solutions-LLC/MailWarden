@@ -528,7 +528,11 @@ def test_auto_migrate_flag_is_on_after_the_flip():
     assert km.AUTO_MIGRATE_ENABLED is True
 
 
-def test_maybe_run_at_config_backend_is_skipped(env):
+def test_maybe_run_at_config_backend_is_skipped(env, monkeypatch, tmp_path):
+    # Simulate a dev box explicitly: the real check reads /Applications, so on a
+    # Mac with MailWarden installed it would see the real app (2026-12-09 fix).
+    monkeypatch.setattr(ks, "APP_PATH", str(tmp_path / "no-app"))
+    monkeypatch.setattr(ks, "PY_PATH", str(tmp_path / "no-py"))
     class Log:
         def __init__(self):
             self.msgs = []
