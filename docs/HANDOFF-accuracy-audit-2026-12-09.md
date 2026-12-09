@@ -36,6 +36,20 @@ caught, 0 -> 1 legit junked (Pizza Today). Matt's two inboxes: 0 of 400 would be
 Copy approved and updated (see audit doc). Next: Matt's go-ahead to commit/build/install;
 whitelist-order ruling still open.
 
+## Status at end of session (2026-12-09 ~15:40)
+- Committed 112755a on accuracy-audit-2026-12 and pushed. NOT merged to main; no
+  GitHub release yet.
+- Built + signed: dist/MailWarden-signed.pkg (1.9.0). Notarization FAILED: Apple
+  notary 403 "A required agreement is missing or has expired" -> Matt must accept the
+  updated agreement at developer.apple.com (Account -> Agreements). Then rerun
+  `./codesign/sign_and_notarize.sh dist/MailWarden.pkg` (it copies the stapled pkg to
+  dist/MailWarden-1.9.0.pkg and ~/Desktop); also copy to the repo root (as 1.8.1 was).
+- Then: merge to main, push, `gh release create v1.9.0` with the notes in the
+  scratch draft (re-draft from the audit doc if gone) AFTER Matt approves the notes
+  and the README credits line ("Opus 4.8" -> add Opus 5.5). Give Matt the link
+  https://github.com/STR-Solutions-LLC/MailWarden/releases.
+- No Keychain prompts are needed for any of that.
+
 ## Next steps, in order (original)
 1. Get the key arrangement from Matt (one plain question; cost estimate ≈ $15 for the
    corpus run, before + after).
