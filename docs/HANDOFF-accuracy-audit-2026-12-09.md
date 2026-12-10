@@ -157,6 +157,9 @@ Matt picked items 2, 3, 1 from the audit and authorized working unattended.
   loop and Check an Email; dead WHITELIST_YIELDS_TO_CURATE switch removed.
 - 303f4b6 — Whitelist pane lists APPROVE-rescued senders ("approved" rows)
   with Remove; Remove buttons no longer pushed off narrow panes.
+- 0aea77d, a39539d — review fixes (Gmail "[Gmail]/Spam" folder names, no
+  queue lock during IMAP, honest messages for deleted/dry-run/no-ID mail,
+  Where column). Two independent reviews done; suite 1785 passed, 2 skipped.
 - 70153d0 — Recently Junked window (Home + menu bar "View Recent Decisions"):
   plain reasons, Not spam = rescue_sender (shared with APPROVE) + queued move
   back to INBOX done by the filter's next live run (rescue_queue.json).
