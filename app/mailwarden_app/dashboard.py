@@ -1585,6 +1585,16 @@ class AccountsTab(ttk.Frame):
 # =============================================================================
 # WHITELIST / BLACKLIST
 # =============================================================================
+def _whitelist_rows(wl: dict, approved_domains: list) -> list:
+    """(type, value) rows for the Whitelist pane: hand-added addresses and
+    domains, then senders the owner approved from a daily report ("approved",
+    stored in approved_senders.json) so they can be seen and removed here."""
+    rows = [("address", _entry_value(a)) for a in wl.get("addresses", [])]
+    rows += [("domain", _entry_value(d)) for d in wl.get("domains", [])]
+    rows += [("approved", d) for d in (approved_domains or [])]
+    return [r for r in rows if r[1]]
+
+
 class ListsTab(ttk.Frame):
     def __init__(self, parent, app: Dashboard):
         super().__init__(parent)
@@ -1603,6 +1613,18 @@ class ListsTab(ttk.Frame):
         panes = ttk.PanedWindow(self._f, orient=tk.HORIZONTAL)
         panes.pack(fill=tk.BOTH, expand=True)
 
+        # Split the two lists evenly the first time the pane gets a real width
+        # (otherwise the blacklist's wider button rows squeeze the whitelist).
+        def _even_split(event, _done=[]):
+            if _done or event.width < 200:
+                return
+            _done.append(True)
+            try:
+                panes.sashpos(0, event.width // 2)
+            except tk.TclError:
+                pass
+        panes.bind("<Configure>", _even_split, add="+")
+
         # Whitelist pane
         wl_frame = ttk.LabelFrame(panes, text="Whitelist (trusted senders)",
                                    padding=(8, 6))
@@ -1615,12 +1637,24 @@ class ListsTab(ttk.Frame):
         self._wl_tree.pack(fill=tk.BOTH, expand=True)
         wl_btns = ttk.Frame(wl_frame)
         wl_btns.pack(fill=tk.X, pady=(6, 0))
-        ttk.Button(wl_btns, text="Add address",
+        ttk.Button(wl_btns, text="Add address", style="Compact.TButton",
                    command=lambda: self._add_entry("whitelist", "address")).pack(side=tk.LEFT)
-        ttk.Button(wl_btns, text="Add domain",
-                   command=lambda: self._add_entry("whitelist", "domain")).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(wl_btns, text="Remove",
-                   command=lambda: self._remove_entry("whitelist")).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(wl_btns, text="Add domain", style="Compact.TButton",
+                   command=lambda: self._add_entry("whitelist", "domain")).pack(side=tk.LEFT, padx=(4, 0))
+        # Second row so Remove is never pushed off a narrow pane.
+        wl_btns2 = ttk.Frame(wl_frame)
+        wl_btns2.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(wl_btns2, text="Remove", style="Compact.TButton",
+                   command=lambda: self._remove_entry("whitelist")).pack(side=tk.LEFT)
+        wl_note = ttk.Label(
+            wl_frame, style="Muted.TLabel", justify=tk.LEFT, wraplength=280,
+            text="\"approved\" rows are senders you rescued by replying "
+                 "APPROVE to a daily report. Their mail is let through "
+                 "when it is verified as really coming from them.")
+        wl_note.pack(anchor=tk.W, fill=tk.X, pady=(4, 0))
+        # Wrap to the pane's current width so the note is never cut off.
+        wl_note.bind("<Configure>",
+                     lambda e: wl_note.config(wraplength=max(e.width - 4, 100)))
 
         # Blacklist pane
         bl_frame = ttk.LabelFrame(panes, text="Blacklist (blocked senders)",
@@ -1640,14 +1674,20 @@ class ListsTab(ttk.Frame):
                    command=lambda: self._add_entry("blacklist", "domain")).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(bl_btns, text="Add display name", style="Compact.TButton",
                    command=lambda: self._add_entry("blacklist", "display_name")).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(bl_btns, text="Add subject keyword", style="Compact.TButton",
-                   command=lambda: self._add_entry("blacklist", "subject_keyword")).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(bl_btns, text="Remove", style="Compact.TButton",
+        # Second row so Remove is never pushed off a narrow pane.
+        bl_btns2 = ttk.Frame(bl_frame)
+        bl_btns2.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(bl_btns2, text="Add subject keyword", style="Compact.TButton",
+                   command=lambda: self._add_entry("blacklist", "subject_keyword")).pack(side=tk.LEFT)
+        ttk.Button(bl_btns2, text="Remove", style="Compact.TButton",
                    command=lambda: self._remove_entry("blacklist")).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Label(bl_frame, style="Muted.TLabel",
-                  text="Subject keywords block any incoming email whose Subject "
-                       "contains the text (case-insensitive), with no AI call.").pack(
-                           anchor=tk.W, pady=(4, 0))
+        bl_note = ttk.Label(
+            bl_frame, style="Muted.TLabel", justify=tk.LEFT, wraplength=280,
+            text="Subject keywords block any incoming email whose Subject "
+                 "contains the text (case-insensitive), with no AI call.")
+        bl_note.pack(anchor=tk.W, fill=tk.X, pady=(4, 0))
+        bl_note.bind("<Configure>",
+                     lambda e: bl_note.config(wraplength=max(e.width - 4, 100)))
 
         # Import / export row
         io_row = ttk.Frame(self._f)
@@ -1666,10 +1706,8 @@ class ListsTab(ttk.Frame):
         self._bl_tree.delete(*self._bl_tree.get_children())
 
         wl = config_io.load_whitelist()
-        for a in wl.get("addresses", []):
-            self._wl_tree.insert("", tk.END, values=("address", _entry_value(a)))
-        for d in wl.get("domains", []):
-            self._wl_tree.insert("", tk.END, values=("domain", _entry_value(d)))
+        for kind, value in _whitelist_rows(wl, config_io.approved_sender_domains()):
+            self._wl_tree.insert("", tk.END, values=(kind, value))
 
         bl = config_io.load_blacklist()
         for a in bl.get("addresses", []):
@@ -1846,7 +1884,10 @@ class ListsTab(ttk.Frame):
         if not sel:
             return
         kind, value = tree.item(sel[0], "values")
-        if which == "whitelist":
+        if which == "whitelist" and kind == "approved":
+            # A sender rescued via APPROVE lives in approved_senders.json.
+            config_io.remove_approved_sender(value)
+        elif which == "whitelist":
             # C7: load + filter + save under one lock (fresh read under lock).
             with file_lock.locked(paths.WHITELIST_PATH):
                 data = config_io.load_whitelist()
@@ -2286,7 +2327,7 @@ class CheckEmailTab(ttk.Frame):
                 # Owner-mail exemption, as in the live filter: mail genuinely
                 # from one of the owner's own accounts is never junked.
                 owner_accounts=[a for a in (cfg.get("accounts") or [])
-                                if a.get("username")],
+                                if a.get("username") and a.get("enabled", True)],
                 config=cfg)
             self.app.after(0, self._render_result, res, threshold)
         except Exception as e:  # noqa: BLE001

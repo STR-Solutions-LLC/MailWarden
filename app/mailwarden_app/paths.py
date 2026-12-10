@@ -24,6 +24,9 @@ LAUNCHD_TEMPLATES_DIR = MAILWARDEN_ROOT / "launchd"
 SIGNALS_PATH = MEMORY_DIR / "signals.json"
 WHITELIST_PATH = MEMORY_DIR / "whitelist.json"
 BLACKLIST_PATH = MEMORY_DIR / "blacklist.json"
+# Owner-approved sender domains (written by the engine when the owner replies
+# APPROVE <n> to a daily report). Same file as spam_filter.APPROVED_SENDERS_PATH.
+APPROVED_SENDERS_PATH = MEMORY_DIR / "approved_senders.json"
 PROCESSED_IDS_PATH = MEMORY_DIR / "processed_ids.json"
 TOKEN_USAGE_PATH = MEMORY_DIR / "token_usage.json"
 REPORT_STATE_PATH = MEMORY_DIR / "report_state.json"

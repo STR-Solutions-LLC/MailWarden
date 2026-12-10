@@ -429,6 +429,43 @@ def save_whitelist(wl: dict) -> None:
     save_json_atomic(paths.WHITELIST_PATH, wl)
 
 
+def load_approved_senders() -> dict:
+    """Owner-approved sender domains (approved_senders.json), written by the
+    engine when the owner replies APPROVE <n> to a daily report. Read here so
+    the Whitelist screen can show them and let the owner remove one."""
+    data = load_json(paths.APPROVED_SENDERS_PATH, {"domains": []})
+    return data if isinstance(data, dict) else {"domains": []}
+
+
+def approved_sender_domains() -> list:
+    """Normalized (lowercase, no "@"), de-duplicated, in stored order."""
+    out = []
+    for d in load_approved_senders().get("domains", []) or []:
+        v = str(d or "").strip().lower().lstrip("@")
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def remove_approved_sender(domain: str) -> bool:
+    """Locked read-modify-write: remove one approved sender domain. Returns
+    True when something was removed."""
+    target = str(domain or "").strip().lower().lstrip("@")
+    if not target:
+        return False
+    with file_lock.locked(paths.APPROVED_SENDERS_PATH):
+        data = load_approved_senders()
+        before = list(data.get("domains", []) or [])
+        after = [d for d in before
+                 if str(d or "").strip().lower().lstrip("@") != target]
+        if len(after) == len(before):
+            return False
+        data["domains"] = after
+        data["last_updated"] = now_iso()
+        save_json_atomic(paths.APPROVED_SENDERS_PATH, data)
+        return True
+
+
 def load_blacklist() -> dict:
     return load_json(
         paths.BLACKLIST_PATH,

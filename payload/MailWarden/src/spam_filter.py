@@ -6901,7 +6901,8 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
     # verdict. Runs ONLY when the caller supplies the lists (backward
     # compatible: callers that pass neither keep the header-checks + AI path).
     # ``owner_accounts`` + ``config`` (optional) enable the owner-mail
-    # exemption (gate 0), as in the live loop.
+    # exemption (gate 0), as in the live loop; like every list gate it runs
+    # only when lists are supplied (the dashboard always supplies them).
     if whitelist is not None or blacklist is not None:
         d = decide_by_lists(
             msg_data,
@@ -6925,7 +6926,9 @@ def classify_eml_offline(raw_email: bytes, signals: dict, *,
                 "list_match": list_match,
                 "final_decision": list_decision,
                 "decided_by": "lists",
-                "reason": "Matched your %s: %s" % (list_match["kind"], list_match["value"]),
+                "reason": ("From one of your own accounts (owner mail is never junked)"
+                           if list_match["kind"] == "owner_mail" else
+                           "Matched your %s: %s" % (list_match["kind"], list_match["value"])),
             }
 
     pre_headers = _pre_classifier_headers(msg_data)
