@@ -150,3 +150,20 @@ while scoping (to put to Matt one at a time):
   (37,680,396 bytes; same file in dist/, repo root and ~/Desktop).
 - NOT yet done: installing 1.9.0 on this Mac's live MailWarden (all four accounts) —
   awaiting Matt's go-ahead.
+
+## 2026-12-10 afternoon: UX/code follow-ups (branch ux-and-rules-2026-12, NOT merged, NOT released)
+Matt picked items 2, 3, 1 from the audit and authorized working unattended.
+- 086397d — one shared list-decision function (decide_by_lists) for the live
+  loop and Check an Email; dead WHITELIST_YIELDS_TO_CURATE switch removed.
+- 303f4b6 — Whitelist pane lists APPROVE-rescued senders ("approved" rows)
+  with Remove; Remove buttons no longer pushed off narrow panes.
+- 70153d0 — Recently Junked window (Home + menu bar "View Recent Decisions"):
+  plain reasons, Not spam = rescue_sender (shared with APPROVE) + queued move
+  back to INBOX done by the filter's next live run (rescue_queue.json).
+New copy for Matt to review (written, not yet approved): the "approved" rows
+note on the Whitelist pane; the Recently Junked window's heading, intro,
+reason sentences, button labels and result messages. No Help-page text for
+the new window yet (needs his wording OK).
+Not done: merge to main, version bump, build, release, install on this Mac.
+Build hygiene: tests leave files in payload/MailWarden/memory/ — move them
+out before building (they are git-ignored but the build may copy them).
