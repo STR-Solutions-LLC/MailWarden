@@ -6338,10 +6338,12 @@ class JunkReviewWindow(tk.Toplevel):
     def _rescue_logger(self):
         """Log dashboard rescues to the filter log, like APPROVE replies."""
         import logging as _logging
+        import logging.handlers as _handlers
         log = _logging.getLogger("mailwarden.dashboard_rescue")
         if not log.handlers:
             try:
-                h = _logging.FileHandler(paths.FILTER_LOG, encoding="utf-8")
+                # Watched: the filter rotates this file; follow the new one.
+                h = _handlers.WatchedFileHandler(paths.FILTER_LOG, encoding="utf-8")
                 h.setFormatter(_logging.Formatter(
                     "%(asctime)s [%(levelname)s] dashboard: %(message)s"))
                 log.addHandler(h)
@@ -6404,6 +6406,11 @@ class JunkReviewWindow(tk.Toplevel):
         elif move:
             note += ("\n\nThe email will be moved back to your inbox the next "
                      "time MailWarden checks your mail.")
+        if move and (config_io.load_config().get("filter") or {}).get("dry_run"):
+            note += (" Dry run is on right now, so that will happen once you "
+                     "turn dry run off.")
+        if move:
+            pass
         elif r["dry_run"]:
             note += ("\n\nDry run was on, so this email was never moved out "
                      "of your inbox.")
