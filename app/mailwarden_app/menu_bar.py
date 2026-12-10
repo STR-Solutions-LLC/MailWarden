@@ -572,7 +572,16 @@ class MailWardenMenuBar(rumps.App if rumps else object):
         open_dashboard()
 
     def on_view_decisions(self, _sender):
-        open_decisions_log()
+        # Matt 2026-12-10: open the Dashboard's Recently Junked window (plain
+        # reasons + Not spam) instead of the raw log. The Dashboard polls for
+        # this request file; open_dashboard() raises or starts it.
+        try:
+            paths.JUNK_REVIEW_REQUEST.parent.mkdir(parents=True, exist_ok=True)
+            paths.JUNK_REVIEW_REQUEST.write_text("1")
+        except OSError:
+            open_decisions_log()
+            return
+        open_dashboard()
 
     def on_pause_toggle(self, _sender):
         paused_now, msg = toggle_pause()

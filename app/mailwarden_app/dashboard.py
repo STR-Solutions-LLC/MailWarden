@@ -391,6 +391,10 @@ class Dashboard(tk.Tk):
 
         self.after(60_000, self._periodic_refresh)
 
+        # The menu bar's "View Recent Decisions" drops a request file and then
+        # opens/raises this window; open Recently Junked when it appears.
+        self.after(1500, self._poll_junk_review_request)
+
         # Silent backstop: auto-create the Train MailWarden folder on every
         # enabled account that is missing it. Runs once per Dashboard launch on
         # a background thread; logs INFO only when a folder is actually created.
@@ -957,6 +961,17 @@ class Dashboard(tk.Tk):
                 "folder. MailWarden will email you a refinement proposal "
                 "within 15 minutes.")
 
+    def _poll_junk_review_request(self):
+        try:
+            if paths.JUNK_REVIEW_REQUEST.exists():
+                paths.JUNK_REVIEW_REQUEST.unlink()
+                JunkReviewWindow.show(self)
+        except OSError:
+            pass
+        except Exception as e:  # noqa: BLE001 — never kill the poll loop
+            startup_log.step(f"dashboard: junk review open failed: {e}")
+        self.after(1500, self._poll_junk_review_request)
+
     def _on_tab_changed(self, _evt=None):
         """Refresh the tab the user just switched to. Each tab's refresh()
         is cheap (reads 1–3 JSON files, max); no point being clever."""
@@ -1351,34 +1366,9 @@ class HomeTab(ttk.Frame):
             "minute — come back and check Filter Activity on this tab.")
 
     def _on_view_decisions(self):
-        import re
-        import tempfile
-        if not paths.DECISIONS_LOG.exists():
-            messagebox.showinfo(
-                "No decisions yet",
-                "MailWarden hasn't logged any classification decisions yet. "
-                "Once the filter has evaluated some messages, they'll appear "
-                "here.")
-            return
-        try:
-            raw = paths.DECISIONS_LOG.read_text(encoding="utf-8", errors="replace")
-            # Split on the '  ---' separator, reverse, rejoin newest-first.
-            parts = re.split(r'\n[ \t]*---[ \t]*\n?', raw)
-            blocks = [p.strip() for p in parts if p.strip()]
-            reversed_text = ("\n  ---\n").join(blocks[::-1])
-            tmp_path = Path(tempfile.gettempdir()) / "mailwarden-decisions-reversed.log"
-            header = (
-                "# Decisions log — most recent first.\n"
-                "# Source: ~/MailWarden/memory/decisions.log\n"
-                "# This is a generated, reversed copy for easy reading.\n\n"
-            )
-            tmp_path.write_text(header + reversed_text, encoding="utf-8")
-            subprocess.Popen(
-                ["open", str(tmp_path)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except OSError as e:
-            messagebox.showerror("Could not open log", str(e))
+        """Open the Recently Junked window (Matt 2026-12-10). The full raw
+        decisions log is still one click away from that window."""
+        JunkReviewWindow.show(self.app)
 
     def _on_open_log(self):
         if not paths.FILTER_LOG.exists():
@@ -6177,6 +6167,215 @@ class HelpTab(ttk.Frame):
                                   f"Could not locate EULA.md at {eula_path}.")
             return
         EULAViewer(self.app, eula_path)
+
+
+def _open_full_decisions_log(parent=None):
+    """Open a newest-first copy of the raw decisions log in the default text
+    viewer (the pre-2026-12-10 View Recent Decisions behavior)."""
+    import re
+    import tempfile
+    if not paths.DECISIONS_LOG.exists():
+        messagebox.showinfo(
+            "No decisions yet",
+            "MailWarden hasn't logged any classification decisions yet. "
+            "Once the filter has evaluated some messages, they'll appear "
+            "here.")
+        return
+    try:
+        raw = paths.DECISIONS_LOG.read_text(encoding="utf-8", errors="replace")
+        # Split on the '  ---' separator, reverse, rejoin newest-first.
+        parts = re.split(r'\n[ \t]*---[ \t]*\n?', raw)
+        blocks = [p.strip() for p in parts if p.strip()]
+        reversed_text = ("\n  ---\n").join(blocks[::-1])
+        tmp_path = Path(tempfile.gettempdir()) / "mailwarden-decisions-reversed.log"
+        header = (
+            "# Decisions log — most recent first.\n"
+            "# Source: ~/MailWarden/memory/decisions.log\n"
+            "# This is a generated, reversed copy for easy reading.\n\n"
+        )
+        tmp_path.write_text(header + reversed_text, encoding="utf-8")
+        subprocess.Popen(
+            ["open", str(tmp_path)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError as e:
+        messagebox.showerror("Could not open log", str(e), parent=parent)
+
+
+class JunkReviewWindow(tk.Toplevel):
+    """Recently Junked (Matt 2026-12-10): the emails MailWarden moved to Junk
+    in the last week, each with a plain reason, and a Not spam button that
+    rescues one — the same rescue as replying APPROVE to a daily report
+    (spam_filter.rescue_sender), plus the email is moved back to the inbox on
+    the filter's next run (spam_filter.process_rescue_moves)."""
+
+    _instance = None
+
+    @classmethod
+    def show(cls, app):
+        win = cls._instance
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.refresh()
+                    win.deiconify()
+                    win.lift()
+                    win.focus_force()
+                    return win
+            except tk.TclError:
+                pass
+        cls._instance = cls(app)
+        return cls._instance
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.title("Recently Junked")
+        self.geometry("980x600")
+        try:
+            self.configure(bg=theme.BG)
+        except Exception:
+            pass
+        self._rows = {}
+
+        frame = ttk.Frame(self, padding=(14, 12))
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(frame, text="Recently moved to Junk",
+                  style="Heading.TLabel").pack(anchor=tk.W)
+        self._intro = ttk.Label(frame, style="Muted.TLabel", justify=tk.LEFT,
+                                wraplength=900)
+        self._intro.pack(anchor=tk.W, fill=tk.X, pady=(2, 8))
+
+        table = ttk.Frame(frame)
+        table.pack(fill=tk.BOTH, expand=True)
+        cols = ("when", "account", "sender", "subject")
+        self._tree = ttk.Treeview(table, columns=cols, show="headings",
+                                  selectmode="browse")
+        for c, label, w in (("when", "When", 130), ("account", "Account", 110),
+                            ("sender", "From", 300), ("subject", "Subject", 400)):
+            self._tree.heading(c, text=label)
+            self._tree.column(c, width=w, anchor=tk.W, stretch=(c == "subject"))
+        self._tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb = ttk.Scrollbar(table, command=self._tree.yview)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self._tree.config(yscrollcommand=sb.set)
+        self._tree.bind("<<TreeviewSelect>>", lambda _e: self._show_reason())
+
+        ttk.Label(frame, text="Why it was junked",
+                  style="Subheading.TLabel").pack(anchor=tk.W, pady=(10, 2))
+        self._reason = ttk.Label(frame, justify=tk.LEFT, wraplength=900,
+                                 text="Select an email to see why.")
+        self._reason.pack(anchor=tk.W, fill=tk.X)
+
+        btns = ttk.Frame(frame)
+        btns.pack(fill=tk.X, pady=(10, 0))
+        self._not_spam = ttk.Button(btns, text="Not spam", style="Primary.TButton",
+                                    command=self._on_not_spam, state=tk.DISABLED)
+        self._not_spam.pack(side=tk.LEFT)
+        ttk.Button(btns, text="Refresh", command=self.refresh).pack(
+            side=tk.LEFT, padx=(10, 0))
+        ttk.Button(btns, text="Show full log",
+                   command=lambda: _open_full_decisions_log(self)).pack(
+            side=tk.LEFT, padx=(10, 0))
+        ttk.Button(btns, text="Close", command=self.destroy).pack(side=tk.RIGHT)
+
+        for w in (self._intro, self._reason):
+            w.bind("<Configure>",
+                   lambda e, w=w: w.config(wraplength=max(e.width - 4, 200)))
+        self.refresh()
+
+    def refresh(self):
+        from . import junk_review
+        try:
+            text = paths.DECISIONS_LOG.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        rescued = config_io.rescued_message_ids()
+        items = [r for r in junk_review.recent_junked(text)
+                 if not (r["message_id"] and r["message_id"] in rescued)]
+        dry = bool((config_io.load_config().get("filter") or {}).get("dry_run"))
+        self._intro.config(text=(
+            f"{len(items)} email{'s' if len(items) != 1 else ''} moved to Junk "
+            f"in the last {junk_review.DEFAULT_DAYS} days, newest first. If one "
+            f"is a real email, select it and click Not spam: MailWarden stops "
+            f"junking that sender and moves the email back to your inbox the "
+            f"next time it checks your mail."
+            + (" Dry run is on, so these emails were not actually moved."
+               if dry else "")))
+        self._tree.delete(*self._tree.get_children())
+        self._rows = {}
+        for i, r in enumerate(items):
+            iid = str(i)
+            self._rows[iid] = r
+            self._tree.insert("", tk.END, iid=iid, values=(
+                r["time"].strftime("%b %d, %I:%M %p").replace(" 0", " "),
+                r["account"], r["from"], r["subject"]))
+        self._reason.config(text="Select an email to see why." if items else
+                            "Nothing was moved to Junk in this period.")
+        self._not_spam.config(state=tk.DISABLED)
+
+    def _selected(self):
+        sel = self._tree.selection()
+        return self._rows.get(sel[0]) if sel else None
+
+    def _show_reason(self):
+        r = self._selected()
+        if not r:
+            return
+        self._reason.config(text=r["reason"])
+        self._not_spam.config(state=tk.NORMAL)
+
+    def _account_username(self, account_name: str) -> str:
+        for a in config_io.load_config().get("accounts") or []:
+            if a.get("name") == account_name or a.get("username") == account_name:
+                return a.get("username") or ""
+        return ""
+
+    def _on_not_spam(self):
+        from . import junk_review
+        r = self._selected()
+        if not r:
+            return
+        try:
+            import logging as _logging
+            import sys as _sys
+            if (paths.SRC_DIR / "spam_filter.py").exists() \
+                    and str(paths.SRC_DIR) not in _sys.path:
+                _sys.path.insert(0, str(paths.SRC_DIR))
+            import spam_filter
+            log = _logging.getLogger("dashboard.junk_review")
+            note = spam_filter.rescue_sender(
+                r["from"], junk_review.sender_domain(r["from"]),
+                r["block_source"], log)
+            if r.get("rule_ids"):
+                try:
+                    spam_filter.enqueue_rule_reviews(
+                        [(rid, {"from": r["from"], "subject": r["subject"],
+                                "account": r["account"]})
+                         for rid in r["rule_ids"]],
+                        config_io.load_signals(), log)
+                except Exception as e:  # noqa: BLE001 — best effort, as APPROVE
+                    log.error(f"Rule-review enqueue failed: {e}")
+            username = self._account_username(r["account"])
+            move = bool(username) and not r["dry_run"]
+            config_io.queue_rescue_move(username, r["message_id"], r["folder"],
+                                        move=move)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Could not rescue this email",
+                                 f"Nothing was changed.\n\n{e}", parent=self)
+            return
+        if move and r["block_source"] in ("subject_keyword", "blacklist"):
+            note += ("\n\nYour block stays in place, but this email will be "
+                     "moved back to your inbox the next time MailWarden "
+                     "checks your mail.")
+        elif move:
+            note += ("\n\nThe email will be moved back to your inbox the next "
+                     "time MailWarden checks your mail.")
+        elif r["dry_run"]:
+            note += ("\n\nDry run is on, so this email was never moved out of "
+                     "your inbox.")
+        messagebox.showinfo("Marked as not spam", note, parent=self)
+        self.refresh()
 
 
 class EULAViewer(tk.Toplevel):

@@ -466,6 +466,43 @@ def remove_approved_sender(domain: str) -> bool:
         return True
 
 
+RESCUED_KEEP = 500
+
+
+def rescued_message_ids() -> set:
+    """Message-IDs the owner already marked "Not spam" on the dashboard."""
+    data = load_json(paths.RESCUE_QUEUE_PATH, {})
+    ids = data.get("rescued", []) if isinstance(data, dict) else []
+    return {str(i) for i in ids if i}
+
+
+def queue_rescue_move(account_username: str, message_id: str, folder: str,
+                      move: bool = True) -> None:
+    """Record a dashboard "Not spam" click. Always remembers the Message-ID as
+    rescued (so the Recently Junked window stops listing it); when ``move`` is
+    true, also queues the move back to the inbox, which the filter performs on
+    its next run (spam_filter.process_rescue_moves)."""
+    with file_lock.locked(paths.RESCUE_QUEUE_PATH):
+        data = load_json(paths.RESCUE_QUEUE_PATH, {})
+        if not isinstance(data, dict):
+            data = {}
+        requests = data.get("requests")
+        if not isinstance(requests, list):
+            requests = []
+        if move and message_id and not any(
+                isinstance(r, dict) and r.get("message_id") == message_id
+                and r.get("account") == account_username for r in requests):
+            requests.append({"account": account_username,
+                             "message_id": message_id, "folder": folder,
+                             "requested_at": now_iso()})
+        rescued = [i for i in (data.get("rescued") or []) if i != message_id]
+        if message_id:
+            rescued.append(message_id)
+        data["requests"] = requests
+        data["rescued"] = rescued[-RESCUED_KEEP:]
+        save_json_atomic(paths.RESCUE_QUEUE_PATH, data)
+
+
 def load_blacklist() -> dict:
     return load_json(
         paths.BLACKLIST_PATH,

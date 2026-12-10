@@ -27,6 +27,12 @@ BLACKLIST_PATH = MEMORY_DIR / "blacklist.json"
 # Owner-approved sender domains (written by the engine when the owner replies
 # APPROVE <n> to a daily report). Same file as spam_filter.APPROVED_SENDERS_PATH.
 APPROVED_SENDERS_PATH = MEMORY_DIR / "approved_senders.json"
+# Dashboard "Not spam" clicks waiting for the filter to move the email back to
+# the inbox. Same file as spam_filter.RESCUE_QUEUE_PATH.
+RESCUE_QUEUE_PATH = MEMORY_DIR / "rescue_queue.json"
+# Dropped by the menu bar's "View Recent Decisions" so the Dashboard opens its
+# Recently Junked window.
+JUNK_REVIEW_REQUEST = MEMORY_DIR / "open_junk_review.request"
 PROCESSED_IDS_PATH = MEMORY_DIR / "processed_ids.json"
 TOKEN_USAGE_PATH = MEMORY_DIR / "token_usage.json"
 REPORT_STATE_PATH = MEMORY_DIR / "report_state.json"

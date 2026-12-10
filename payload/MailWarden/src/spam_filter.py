@@ -66,6 +66,10 @@ APPROVED_SENDERS_PATH = PROJECT_ROOT / "memory" / "approved_senders.json"
 # Token-keyed number->sender maps for daily-report APPROVE replies. WRITTEN by
 # daily_report.py at report-send time; this module only reads it.
 REPORT_APPROVALS_PATH = PROJECT_ROOT / "memory" / "report_approvals.json"
+# Dashboard "Not spam" requests waiting for the filter to move the email back
+# out of Junk (the dashboard has no IMAP connection). Written by the app's
+# config_io.queue_rescue_move; drained by process_rescue_moves.
+RESCUE_QUEUE_PATH = PROJECT_ROOT / "memory" / "rescue_queue.json"
 # Report-approval tokens expire after this many days (locked product decision).
 REPORT_APPROVAL_MAX_AGE_DAYS = 30
 # item (b): FP-driven learned-rule review. The filter WRITES this queue (enqueue
@@ -706,6 +710,69 @@ def load_report_approvals_store(logger: logging.Logger) -> dict:
         logger.error(f"report_approvals.json is malformed: {e} — treating as "
                      f"empty")
         return {}
+
+
+
+def rescue_sender(from_raw: str, dom: str, block_source: str,
+                  logger: logging.Logger, *, label: str = "",
+                  item_ref: str = "This email", log_ctx: str = "") -> str:
+    """Trust the sender of one wrongly junked email; return the owner-facing
+    sentence describing what changed. Shared by the APPROVE <n> reply to a
+    daily report and the dashboard's "Not spam" button (Matt 2026-12-10), so
+    both rescue a sender identically.
+
+    Routing (audit 2026-07-06 C4 / finding #6), by what junked the email:
+      - sender at a SHARED provider (gmail.com, ...): trust just the exact
+        address (address whitelist), never the whole provider;
+      - subject keyword: honest no-op — the owner's own keyword still applies;
+      - blacklist (dashboard only — reports never number blacklisted mail):
+        honest no-op pointing at the Blacklist tab;
+      - built-in tripwire (pre-classifier): whitelist the domain, which runs
+        before the tripwire;
+      - AI: approve the domain in approved_senders.json.
+    ``label`` / ``item_ref`` / ``log_ctx`` only shape the wording ("(item 3)",
+    "Item 3", "item 3, MWR-x") so the APPROVE ack text is unchanged."""
+    dom = (dom or "").strip().lower().lstrip("@")
+    source = block_source or "ai"
+    appr_addr = (parse_from_address(from_raw or "").get("address")
+                 or "").strip().lower()
+    shared = is_shared_mail_domain(dom)
+    ctx = f" ({log_ctx})" if log_ctx else ""
+    if shared and appr_addr and source not in ("subject_keyword", "blacklist"):
+        if add_whitelist_address(appr_addr, logger):
+            logger.info(f"  WHITELISTED sender address: {appr_addr} "
+                        f"(shared provider {dom}"
+                        f"{', ' + log_ctx if log_ctx else ''})")
+            return (f"Approved {appr_addr}{label}. Because {dom} is a shared "
+                    f"email provider used by many people, I trusted just this "
+                    f"exact sender, not the whole {dom} domain. Future mail "
+                    f"from this address won't be blocked.")
+        return f"{appr_addr} is already on your trusted senders — no change."
+    if source == "subject_keyword":
+        return (f"{item_ref} was blocked by a subject-keyword rule you set "
+                f"up, so approving the sender won't stop it. To remove the "
+                f"keyword, open the Whitelist / Blacklist tab, select it, and "
+                f"click Remove. If you set it up through Unwanted Categories, "
+                f"edit or delete that rule in the Unwanted Categories tab "
+                f"instead. No change was made.")
+    if source == "blacklist":
+        return (f"{item_ref} was blocked by your blacklist, so approving the "
+                f"sender won't stop it. To unblock this sender, open the "
+                f"Whitelist / Blacklist tab, select the blacklist entry, and "
+                f"click Remove. No change was made.")
+    if source == "pre_classifier":
+        if add_whitelist_domain(dom, logger):
+            logger.info(f"  WHITELISTED sender domain: {dom}{ctx}")
+            return (f"Added {dom} to your trusted senders — future mail from "
+                    f"this domain won't be blocked by MailWarden's built-in "
+                    f"spam checks.")
+        return f"{dom} is already on your trusted senders — no change."
+    if add_approved_domain(dom, logger):
+        logger.info(f"  APPROVED sender domain: {dom}{ctx}")
+        return (f"Approved: {dom}{label}. This applies whenever a message is "
+                f"verified as genuinely from that domain. Mail that can't be "
+                f"verified will still be judged normally.")
+    return f"{dom} was already approved — no change."
 
 
 def _parse_command_numbers(reply_text: str, verb: str) -> list:
@@ -7678,6 +7745,91 @@ def move_to_junk(conn: imaplib.IMAP4_SSL, uid: bytes, junk_folder: str,
     return True
 
 
+
+RESCUE_MAX_ATTEMPTS = 5
+
+
+def process_rescue_moves(conn, account: dict, logger: logging.Logger) -> int:
+    """Move emails the owner marked "Not spam" on the dashboard's Recently
+    Junked window back to the inbox (Matt 2026-12-10). The dashboard already
+    trusted the sender (rescue_sender); only the mail move needs IMAP, so it
+    queues {account, message_id, folder} in rescue_queue.json and this runs
+    once per account per live tick. The message keeps its Message-ID, which is
+    already in processed_ids, so it is not re-classified in the inbox.
+
+    A request is dropped once moved or once the message is no longer in that
+    folder (the owner already moved or deleted it); an IMAP error keeps it for
+    up to RESCUE_MAX_ATTEMPTS ticks. Returns the number of emails moved."""
+    username = (account.get("username") or "").strip().lower()
+    if not username or not RESCUE_QUEUE_PATH.exists():
+        return 0
+    moved = 0
+    with file_lock.locked(RESCUE_QUEUE_PATH):
+        try:
+            data = json.loads(RESCUE_QUEUE_PATH.read_text())
+        except (OSError, json.JSONDecodeError) as e:
+            logger.error(f"  rescue_queue.json unreadable ({e}); skipping")
+            return 0
+        requests = data.get("requests") if isinstance(data, dict) else None
+        if not isinstance(requests, list):
+            return 0
+        keep = []
+        changed = False
+        for req in requests:
+            if not isinstance(req, dict):
+                changed = True
+                continue
+            if (req.get("account") or "").strip().lower() != username:
+                keep.append(req)
+                continue
+            mid = (req.get("message_id") or "").strip()
+            folder = (req.get("folder") or "").strip()
+            if not mid or not folder or '"' in mid or '"' in folder:
+                logger.warning("  Dropping malformed rescue request")
+                continue
+            try:
+                status, _ = conn.select(f'"{folder}"')
+                if status != "OK":
+                    raise RuntimeError(f"cannot open folder {folder}")
+                status, found = conn.uid("SEARCH", None, "HEADER",
+                                         "Message-ID", f'"{mid}"')
+                if status != "OK":
+                    raise RuntimeError("search failed")
+                uids = (found[0] or b"").split() if found else []
+                if not uids:
+                    logger.info(f"  Rescue: {mid} is no longer in {folder}; "
+                                f"nothing to move")
+                    continue
+                # move_to_junk's COPY fallback tracks deferred deletes per
+                # (account, source folder); point it at the Junk folder.
+                _ACTIVE_EXPUNGE_CTX["account_key"] = account.get("username")
+                _ACTIVE_EXPUNGE_CTX["folder"] = folder
+                ok = all(move_to_junk(conn, u, "INBOX", logger) for u in uids)
+                if not ok:
+                    raise RuntimeError("move failed")
+                moved += 1
+                logger.info(f"  Rescue: moved {mid} from {folder} to INBOX")
+            except Exception as e:
+                changed = True
+                req["attempts"] = int(req.get("attempts") or 0) + 1
+                logger.error(f"  Rescue move of {mid} failed "
+                             f"(attempt {req['attempts']}): {e}")
+                if req["attempts"] < RESCUE_MAX_ATTEMPTS:
+                    keep.append(req)
+        if changed or len(keep) != len(requests):
+            data["requests"] = keep
+            fd, tmp_path = tempfile.mkstemp(dir=RESCUE_QUEUE_PATH.parent,
+                                            suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(data, f, indent=2)
+                os.replace(tmp_path, RESCUE_QUEUE_PATH)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+                raise
+    return moved
+
 def _find_trash_folder(conn) -> str | None:
     """Return the provider's Trash folder name or None.
 
@@ -8335,6 +8487,12 @@ def run_filter(force: bool = False):
                     scan_train_folder(conn, account, config, logger)
                 except Exception as e:
                     logger.error(f"  Train folder scan failed: {e}")
+                # Dashboard "Not spam" clicks: move those emails back to
+                # the inbox (the sender was already trusted at click time).
+                try:
+                    process_rescue_moves(conn, account, logger)
+                except Exception as e:
+                    logger.error(f"  Rescue moves failed: {e}")
 
             for folder in account.get("folders_to_scan", ["INBOX"]):
                 logger.info(f"  Scanning folder: {folder}")
@@ -10576,96 +10734,12 @@ USER'S FOLLOW-UP:
                                     invalid_nums.append(n)
                                     continue
                                 resolved_any = True
-                                # Audit 2026-07-06 C4: if the sender is at a
-                                # SHARED mail provider (gmail.com, yahoo.com,
-                                # …), approving the whole domain would trust
-                                # every account on that provider — the single
-                                # commonest source of real phishing. Trust only
-                                # the exact address the owner approved instead.
-                                appr_addr = (parse_from_address(
-                                    entry.get("from", "") or "").get("address")
-                                    or "").strip().lower()
-                                shared = is_shared_mail_domain(dom)
-                                # Finding #6: branch on what actually junked
-                                # this item. Legacy token records written
-                                # before block_source existed default to the
-                                # AI path — identical to prior behavior.
-                                source = (entry.get("block_source") or "ai")
-                                if shared and appr_addr and source != "subject_keyword":
-                                    # Exact-address rescue (gate 1). Covers both
-                                    # the pre-classifier and AI cases: the owner
-                                    # wants THIS sender, not the whole provider.
-                                    # (subject_keyword stays an honest no-op
-                                    # below, same as for non-shared domains.)
-                                    if add_whitelist_address(appr_addr, logger):
-                                        logger.info(
-                                            f"  WHITELISTED sender address: "
-                                            f"{appr_addr} (item {n}, shared "
-                                            f"provider {dom}, MWR-{mwr_token})")
-                                        ack_lines.append(
-                                            f"Approved {appr_addr} (item {n}). "
-                                            f"Because {dom} is a shared email "
-                                            f"provider used by many people, I "
-                                            f"trusted just this exact sender, "
-                                            f"not the whole {dom} domain. Future "
-                                            f"mail from this address won't be "
-                                            f"blocked.")
-                                    else:
-                                        ack_lines.append(
-                                            f"{appr_addr} is already on your "
-                                            f"trusted senders — no change.")
-                                    continue
-                                if source == "subject_keyword":
-                                    # Case A: a deterministic rule the owner
-                                    # set — no approval store can override it.
-                                    # Honest no-op + the real undo path.
-                                    ack_lines.append(
-                                        f"Item {n} was blocked by a "
-                                        f"subject-keyword rule you set up, "
-                                        f"so approving the sender won't stop "
-                                        f"it. To remove the keyword, open the "
-                                        f"Whitelist / Blacklist tab, select "
-                                        f"it, and click Remove. If you set it "
-                                        f"up through Unwanted Categories, edit "
-                                        f"or delete that rule in the Unwanted "
-                                        f"Categories tab instead. No change "
-                                        f"was made.")
-                                elif source == "pre_classifier":
-                                    # Case B: built-in hard signals / DNSBL.
-                                    # The domain whitelist runs BEFORE the
-                                    # pre-classifier, so this genuinely
-                                    # unblocks. Deliberate non-goal: no
-                                    # same-run whitelist reload — the rescue
-                                    # takes effect from the next run.
-                                    if add_whitelist_domain(dom, logger):
-                                        logger.info(
-                                            f"  WHITELISTED sender domain: "
-                                            f"{dom} (item {n}, "
-                                            f"MWR-{mwr_token})")
-                                        ack_lines.append(
-                                            f"Added {dom} to your trusted "
-                                            f"senders — future mail from "
-                                            f"this domain won't be blocked "
-                                            f"by MailWarden's built-in spam "
-                                            f"checks.")
-                                    else:
-                                        ack_lines.append(
-                                            f"{dom} is already on your "
-                                            f"trusted senders — no change.")
-                                elif add_approved_domain(dom, logger):
-                                    logger.info(
-                                        f"  APPROVED sender domain: {dom} "
-                                        f"(item {n}, MWR-{mwr_token})")
-                                    ack_lines.append(
-                                        f"Approved: {dom} (item {n}). This "
-                                        f"applies whenever a message is "
-                                        f"verified as genuinely from that "
-                                        f"domain. Mail that can't be verified "
-                                        f"will still be judged normally.")
-                                else:
-                                    ack_lines.append(
-                                        f"{dom} was already approved — "
-                                        f"no change.")
+                                ack_lines.append(rescue_sender(
+                                    entry.get("from", "") or "", dom,
+                                    entry.get("block_source") or "ai", logger,
+                                    label=f" (item {n})",
+                                    item_ref=f"Item {n}",
+                                    log_ctx=f"item {n}, MWR-{mwr_token}"))
                             for n in invalid_nums:
                                 bad = (f"Couldn't find item {n} in that "
                                        f"report — it listed items 1–{k}.")
