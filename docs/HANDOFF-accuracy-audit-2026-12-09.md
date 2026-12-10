@@ -170,3 +170,10 @@ the new window yet (needs his wording OK).
 Not done: merge to main, version bump, build, release, install on this Mac.
 Build hygiene: tests leave files in payload/MailWarden/memory/ — move them
 out before building (they are git-ignored but the build may copy them).
+
+## RELEASED 2026-12-10 evening: MailWarden 1.9.1
+Merged ux-and-rules-2026-12 into main (fast-forward), tag v1.9.1, notes
+approved by Matt. Notarized (spctl: Notarized Developer ID). Copies:
+~/Desktop/MailWarden-1.9.1.pkg and the repo root. Not yet installed on this
+Mac (the live install still runs the older version). Help page has no text
+for Recently Junked yet (new copy; needs Matt's wording OK).
