@@ -141,3 +141,12 @@ while scoping (to put to Matt one at a time):
   Reached only by: rule blocks X, owner approved a sender at X, then also hand-types X.
 - Pre-existing, noted: when the same block value appears twice with different scopes,
   the first entry's scope wins (_normalize_block_entries).
+
+## RELEASED 2026-12-10: MailWarden 1.9.0
+- Notarized (submission 3dca22b9-40df-4712-8300-4644422b9852, Accepted), stapled,
+  spctl "Notarized Developer ID". Earlier 403s were the Paid Apps Agreement's pending new
+  version (accepted by Matt 2026-12-10) plus propagation delay.
+- main fast-forwarded to c500434; GitHub release v1.9.0 (latest) with MailWarden-1.9.0.pkg
+  (37,680,396 bytes; same file in dist/, repo root and ~/Desktop).
+- NOT yet done: installing 1.9.0 on this Mac's live MailWarden (all four accounts) —
+  awaiting Matt's go-ahead.
