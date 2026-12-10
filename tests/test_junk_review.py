@@ -232,3 +232,53 @@ def test_filter_runs_rescue_moves_only_in_live_mode():
     i = src.index("process_rescue_moves(conn, account, logger)")
     guard = src.rindex("if not dry_run:", 0, i)
     assert src.index("scan_train_folder(", guard) < i
+
+
+# --- review fixes (2026-12-10) ---
+
+def test_gmail_folder_with_brackets_is_read_whole():
+    log = (_rec("2026-12-10 09:00:00", "G", "<g1@x.test>", "<a@b.test>", "s",
+                "SPAM (confidence: 0.9)", "X", "[MOVED to [Gmail]/Spam] (cascade: a+b)")
+           + _rec("2026-12-10 08:00:00", "G", "<g2@x.test>", "<a@b.test>", "s",
+                  'BLOCKED (subject keyword: "x") (confidence: 1.00)', "subject_keyword",
+                  "[MOVED to [Gmail]/Spam] (subject-keyword)")
+           + _rec("2026-12-10 07:00:00", "G", "<g3@x.test>", "<a@b.test>", "s",
+                  "SPAM (confidence: 0.9)", "X", "[MOVED to [Gmail]/Trash] (spam_action=trash)")
+           + _rec("2026-12-10 06:00:00", "G", "<g4@x.test>", "<a@b.test>", "s",
+                  "SPAM (confidence: 0.9)", "X", "[MOVED to [Gmail]/Spam]"))
+    rows = junk_review.recent_junked(log, now=NOW)
+    assert [r["folder"] for r in rows] == [
+        "[Gmail]/Spam", "[Gmail]/Spam", "[Gmail]/Trash", "[Gmail]/Spam"]
+    assert rows[1]["block_source"] == "subject_keyword"
+    assert all(r["can_move"] for r in rows)
+
+
+def test_deleted_dry_run_and_synthetic_rows_cannot_be_moved():
+    log = (_rec("2026-12-10 09:00:00", "C", "<del@x.test>", "<a@b.test>", "s",
+                "SPAM (confidence: 0.9)", "X", "[DELETED] (spam_action=delete)")
+           + _rec("2026-12-10 08:00:00", "C", "<dry@x.test>", "<a@b.test>", "s",
+                  "SPAM (confidence: 0.9)", "X", "[DRY RUN - would move to Junk]")
+           + _rec("2026-12-10 07:00:00", "C", "<synthetic-abc>", "<a@b.test>", "s",
+                  "SPAM (confidence: 0.9)", "X", "[MOVED to Junk]"))
+    rows = {r["message_id"]: r for r in junk_review.recent_junked(log, now=NOW)}
+    assert rows["<del@x.test>"]["deleted"] and rows["<del@x.test>"]["where"] == "Deleted"
+    assert rows["<dry@x.test>"]["where"] == "Not moved (dry run)"
+    assert rows["<synthetic-abc>"]["where"] == "Junk"
+    assert not any(r["can_move"] for r in rows.values())
+
+
+def test_rescue_queue_not_locked_during_imap(queue, monkeypatch):
+    """The dashboard must be able to queue while the filter talks to IMAP."""
+    _queue(queue, {"account": "me@x.test", "message_id": "<a1@x.test>", "folder": "Junk"})
+
+    class SlowConn(FakeConn):
+        def uid(self, cmd, *args):
+            if cmd == "SEARCH":
+                # a dashboard click lands mid-run; must not block or be lost
+                config_io.queue_rescue_move("me@x.test", "<new@x.test>", "Junk")
+            return super().uid(cmd, *args)
+
+    monkeypatch.setattr(config_io.file_lock, "DEFAULT_TIMEOUT", 0.5, raising=False)
+    spam_filter.process_rescue_moves(SlowConn(), {"username": "me@x.test"}, _LOG)
+    data = json.loads(queue.read_text())
+    assert [r["message_id"] for r in data["requests"]] == ["<new@x.test>"]

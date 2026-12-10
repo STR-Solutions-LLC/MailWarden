@@ -964,8 +964,13 @@ class Dashboard(tk.Tk):
     def _poll_junk_review_request(self):
         try:
             if paths.JUNK_REVIEW_REQUEST.exists():
+                import time as _time
+                age = _time.time() - paths.JUNK_REVIEW_REQUEST.stat().st_mtime
                 paths.JUNK_REVIEW_REQUEST.unlink()
-                JunkReviewWindow.show(self)
+                # A stale request (left by a Dashboard that never started)
+                # must not pop the window open at some later launch.
+                if age < 120:
+                    JunkReviewWindow.show(self)
         except OSError:
             pass
         except Exception as e:  # noqa: BLE001 — never kill the poll loop
@@ -1639,8 +1644,9 @@ class ListsTab(ttk.Frame):
         wl_note = ttk.Label(
             wl_frame, style="Muted.TLabel", justify=tk.LEFT, wraplength=280,
             text="\"approved\" rows are senders you rescued by replying "
-                 "APPROVE to a daily report. Their mail is let through "
-                 "when it is verified as really coming from them.")
+                 "APPROVE to a daily report or clicking Not spam in "
+                 "Recently Junked. Their mail is let through when it is "
+                 "verified as really coming from them.")
         wl_note.pack(anchor=tk.W, fill=tk.X, pady=(4, 0))
         # Wrap to the pane's current width so the note is never cut off.
         wl_note.bind("<Configure>",
@@ -6240,7 +6246,7 @@ class JunkReviewWindow(tk.Toplevel):
 
         frame = ttk.Frame(self, padding=(14, 12))
         frame.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(frame, text="Recently moved to Junk",
+        ttk.Label(frame, text="Recently junked",
                   style="Heading.TLabel").pack(anchor=tk.W)
         self._intro = ttk.Label(frame, style="Muted.TLabel", justify=tk.LEFT,
                                 wraplength=900)
@@ -6248,11 +6254,12 @@ class JunkReviewWindow(tk.Toplevel):
 
         table = ttk.Frame(frame)
         table.pack(fill=tk.BOTH, expand=True)
-        cols = ("when", "account", "sender", "subject")
+        cols = ("when", "account", "sender", "subject", "where")
         self._tree = ttk.Treeview(table, columns=cols, show="headings",
                                   selectmode="browse")
-        for c, label, w in (("when", "When", 130), ("account", "Account", 110),
-                            ("sender", "From", 300), ("subject", "Subject", 400)):
+        for c, label, w in (("when", "When", 130), ("account", "Account", 100),
+                            ("sender", "From", 260), ("subject", "Subject", 330),
+                            ("where", "Where it is now", 140)):
             self._tree.heading(c, text=label)
             self._tree.column(c, width=w, anchor=tk.W, stretch=(c == "subject"))
         self._tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -6293,15 +6300,12 @@ class JunkReviewWindow(tk.Toplevel):
         rescued = config_io.rescued_message_ids()
         items = [r for r in junk_review.recent_junked(text)
                  if not (r["message_id"] and r["message_id"] in rescued)]
-        dry = bool((config_io.load_config().get("filter") or {}).get("dry_run"))
         self._intro.config(text=(
-            f"{len(items)} email{'s' if len(items) != 1 else ''} moved to Junk "
-            f"in the last {junk_review.DEFAULT_DAYS} days, newest first. If one "
-            f"is a real email, select it and click Not spam: MailWarden stops "
+            f"{len(items)} email{'s' if len(items) != 1 else ''} junked in the "
+            f"last {junk_review.DEFAULT_DAYS} days, newest first. If one is a "
+            f"real email, select it and click Not spam: MailWarden stops "
             f"junking that sender and moves the email back to your inbox the "
-            f"next time it checks your mail."
-            + (" Dry run is on, so these emails were not actually moved."
-               if dry else "")))
+            f"next time it checks your mail."))
         self._tree.delete(*self._tree.get_children())
         self._rows = {}
         for i, r in enumerate(items):
@@ -6309,9 +6313,9 @@ class JunkReviewWindow(tk.Toplevel):
             self._rows[iid] = r
             self._tree.insert("", tk.END, iid=iid, values=(
                 r["time"].strftime("%b %d, %I:%M %p").replace(" 0", " "),
-                r["account"], r["from"], r["subject"]))
+                r["account"], r["from"], r["subject"], r["where"]))
         self._reason.config(text="Select an email to see why." if items else
-                            "Nothing was moved to Junk in this period.")
+                            "Nothing was junked in this period.")
         self._not_spam.config(state=tk.DISABLED)
 
     def _selected(self):
@@ -6331,39 +6335,68 @@ class JunkReviewWindow(tk.Toplevel):
                 return a.get("username") or ""
         return ""
 
+    def _rescue_logger(self):
+        """Log dashboard rescues to the filter log, like APPROVE replies."""
+        import logging as _logging
+        log = _logging.getLogger("mailwarden.dashboard_rescue")
+        if not log.handlers:
+            try:
+                h = _logging.FileHandler(paths.FILTER_LOG, encoding="utf-8")
+                h.setFormatter(_logging.Formatter(
+                    "%(asctime)s [%(levelname)s] dashboard: %(message)s"))
+                log.addHandler(h)
+                log.setLevel(_logging.INFO)
+                log.propagate = False
+            except OSError:
+                log.addHandler(_logging.NullHandler())
+        return log
+
     def _on_not_spam(self):
         from . import junk_review
         r = self._selected()
         if not r:
             return
+        log = self._rescue_logger()
+        username = self._account_username(r["account"])
+        move = bool(username) and r["can_move"]
+
+        # 1. Queue the move back (local file, cheap) and mark it rescued.
         try:
-            import logging as _logging
-            import sys as _sys
-            if (paths.SRC_DIR / "spam_filter.py").exists() \
-                    and str(paths.SRC_DIR) not in _sys.path:
-                _sys.path.insert(0, str(paths.SRC_DIR))
-            import spam_filter
-            log = _logging.getLogger("dashboard.junk_review")
-            note = spam_filter.rescue_sender(
-                r["from"], junk_review.sender_domain(r["from"]),
-                r["block_source"], log)
-            if r.get("rule_ids"):
-                try:
-                    spam_filter.enqueue_rule_reviews(
-                        [(rid, {"from": r["from"], "subject": r["subject"],
-                                "account": r["account"]})
-                         for rid in r["rule_ids"]],
-                        config_io.load_signals(), log)
-                except Exception as e:  # noqa: BLE001 — best effort, as APPROVE
-                    log.error(f"Rule-review enqueue failed: {e}")
-            username = self._account_username(r["account"])
-            move = bool(username) and not r["dry_run"]
             config_io.queue_rescue_move(username, r["message_id"], r["folder"],
                                         move=move)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("Could not rescue this email",
                                  f"Nothing was changed.\n\n{e}", parent=self)
             return
+
+        # 2. Trust the sender — the same rescue as an APPROVE reply.
+        domain = junk_review.sender_domain(r["from"])
+        if not domain:
+            note = ("MailWarden couldn't read this sender's address, so it "
+                    "can't trust the sender. No sender change was made.")
+        else:
+            try:
+                import sys as _sys
+                if (paths.SRC_DIR / "spam_filter.py").exists() \
+                        and str(paths.SRC_DIR) not in _sys.path:
+                    _sys.path.insert(0, str(paths.SRC_DIR))
+                import spam_filter
+                note = spam_filter.rescue_sender(
+                    r["from"], domain, r["block_source"], log)
+                if r.get("rule_ids"):
+                    try:
+                        spam_filter.enqueue_rule_reviews(
+                            [(rid, {"from": r["from"], "subject": r["subject"],
+                                    "account": r["account"]})
+                             for rid in r["rule_ids"]],
+                            config_io.load_signals(), log)
+                    except Exception as e:  # noqa: BLE001 — best effort, as APPROVE
+                        log.error(f"Rule-review enqueue failed: {e}")
+            except Exception as e:  # noqa: BLE001
+                note = (f"MailWarden couldn't update its trusted senders, so "
+                        f"this sender may be junked again. ({e})")
+
+        # 3. Say what happens to the email itself.
         if move and r["block_source"] in ("subject_keyword", "blacklist"):
             note += ("\n\nYour block stays in place, but this email will be "
                      "moved back to your inbox the next time MailWarden "
@@ -6372,8 +6405,16 @@ class JunkReviewWindow(tk.Toplevel):
             note += ("\n\nThe email will be moved back to your inbox the next "
                      "time MailWarden checks your mail.")
         elif r["dry_run"]:
-            note += ("\n\nDry run is on, so this email was never moved out of "
-                     "your inbox.")
+            note += ("\n\nDry run was on, so this email was never moved out "
+                     "of your inbox.")
+        elif r.get("deleted"):
+            note += ("\n\nThis email was permanently deleted, so it can't be "
+                     "moved back.")
+        else:
+            where = r["folder"] or "your Junk folder"
+            note += (f"\n\nMailWarden can't move this email back by itself. "
+                     f"To get it, open {where} in your mail app and drag it "
+                     f"to your inbox.")
         messagebox.showinfo("Marked as not spam", note, parent=self)
         self.refresh()
 

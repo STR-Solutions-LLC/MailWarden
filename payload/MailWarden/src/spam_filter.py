@@ -740,9 +740,10 @@ def rescue_sender(from_raw: str, dom: str, block_source: str,
     ctx = f" ({log_ctx})" if log_ctx else ""
     if shared and appr_addr and source not in ("subject_keyword", "blacklist"):
         if add_whitelist_address(appr_addr, logger):
-            logger.info(f"  WHITELISTED sender address: {appr_addr} "
-                        f"(shared provider {dom}"
-                        f"{', ' + log_ctx if log_ctx else ''})")
+            logger.info(f"  WHITELISTED sender address: {appr_addr} ("
+                        f"{log_ctx.split(', ')[0] + ', ' if log_ctx else ''}"
+                        f"shared provider {dom}"
+                        f"{', ' + ', '.join(log_ctx.split(', ')[1:]) if ', ' in log_ctx else ''})")
             return (f"Approved {appr_addr}{label}. Because {dom} is a shared "
                     f"email provider used by many people, I trusted just this "
                     f"exact sender, not the whole {dom} domain. Future mail "
@@ -7749,6 +7750,29 @@ def move_to_junk(conn: imaplib.IMAP4_SSL, uid: bytes, junk_folder: str,
 RESCUE_MAX_ATTEMPTS = 5
 
 
+def _rescue_queue_save(data: dict) -> None:
+    fd, tmp_path = tempfile.mkstemp(dir=RESCUE_QUEUE_PATH.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, RESCUE_QUEUE_PATH)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def _rescue_queue_load(logger: logging.Logger):
+    try:
+        data = json.loads(RESCUE_QUEUE_PATH.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        logger.error(f"  rescue_queue.json unreadable ({e}); skipping")
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("requests"), list):
+        return None
+    return data
+
+
 def process_rescue_moves(conn, account: dict, logger: logging.Logger) -> int:
     """Move emails the owner marked "Not spam" on the dashboard's Recently
     Junked window back to the inbox (Matt 2026-12-10). The dashboard already
@@ -7757,77 +7781,87 @@ def process_rescue_moves(conn, account: dict, logger: logging.Logger) -> int:
     once per account per live tick. The message keeps its Message-ID, which is
     already in processed_ids, so it is not re-classified in the inbox.
 
-    A request is dropped once moved or once the message is no longer in that
-    folder (the owner already moved or deleted it); an IMAP error keeps it for
-    up to RESCUE_MAX_ATTEMPTS ticks. Returns the number of emails moved."""
-    username = (account.get("username") or "").strip().lower()
+    The queue file is locked only to read a snapshot and to write results —
+    never across IMAP round-trips — so a dashboard click is never blocked by
+    a slow mail server. A request is dropped once moved or once the message is
+    no longer in that folder (the owner already moved or deleted it); an IMAP
+    error keeps it for up to RESCUE_MAX_ATTEMPTS ticks. Returns the number of
+    emails moved."""
+    username = str(account.get("username") or "").strip().lower()
     if not username or not RESCUE_QUEUE_PATH.exists():
         return 0
-    moved = 0
     with file_lock.locked(RESCUE_QUEUE_PATH):
+        data = _rescue_queue_load(logger)
+    if data is None:
+        return 0
+    mine = [r for r in data["requests"] if isinstance(r, dict)
+            and str(r.get("account") or "").strip().lower() == username]
+    if not mine:
+        return 0
+
+    moved = 0
+    done = set()      # (account, message_id) to drop
+    failed = set()    # (account, message_id) to count an attempt against
+    for req in mine:
+        key = (req.get("account"), req.get("message_id"))
+        mid = str(req.get("message_id") or "").strip()
+        folder = str(req.get("folder") or "").strip()
+        if not mid or not folder or '"' in mid or '"' in folder:
+            logger.warning("  Dropping malformed rescue request")
+            done.add(key)
+            continue
         try:
-            data = json.loads(RESCUE_QUEUE_PATH.read_text())
-        except (OSError, json.JSONDecodeError) as e:
-            logger.error(f"  rescue_queue.json unreadable ({e}); skipping")
-            return 0
-        requests = data.get("requests") if isinstance(data, dict) else None
-        if not isinstance(requests, list):
-            return 0
+            status, _ = conn.select(f'"{folder}"')
+            if status != "OK":
+                raise RuntimeError(f"cannot open folder {folder}")
+            status, found = conn.uid("SEARCH", None, "HEADER",
+                                     "Message-ID", f'"{mid}"')
+            if status != "OK":
+                raise RuntimeError("search failed")
+            uids = (found[0] or b"").split() if found else []
+            if not uids:
+                logger.info(f"  Rescue: {mid} is no longer in {folder}; "
+                            f"nothing to move")
+                done.add(key)
+                continue
+            # move_to_junk's COPY fallback tracks deferred deletes per
+            # (account, source folder); point it at the Junk folder.
+            _ACTIVE_EXPUNGE_CTX["account_key"] = account.get("username")
+            _ACTIVE_EXPUNGE_CTX["folder"] = folder
+            if not all(move_to_junk(conn, u, "INBOX", logger) for u in uids):
+                raise RuntimeError("move failed")
+            moved += 1
+            done.add(key)
+            logger.info(f"  Rescue: moved {mid} from {folder} to INBOX")
+        except Exception as e:
+            failed.add(key)
+            logger.error(f"  Rescue move of {mid} failed: {e}")
+
+    # Write results against the CURRENT file (the dashboard may have queued
+    # more requests meanwhile), matching requests by (account, message_id).
+    with file_lock.locked(RESCUE_QUEUE_PATH):
+        data = _rescue_queue_load(logger)
+        if data is None:
+            return moved
         keep = []
-        changed = False
-        for req in requests:
-            if not isinstance(req, dict):
-                changed = True
+        for r in data["requests"]:
+            if not isinstance(r, dict):
                 continue
-            if (req.get("account") or "").strip().lower() != username:
-                keep.append(req)
+            key = (r.get("account"), r.get("message_id"))
+            if key in done:
                 continue
-            mid = (req.get("message_id") or "").strip()
-            folder = (req.get("folder") or "").strip()
-            if not mid or not folder or '"' in mid or '"' in folder:
-                logger.warning("  Dropping malformed rescue request")
-                continue
-            try:
-                status, _ = conn.select(f'"{folder}"')
-                if status != "OK":
-                    raise RuntimeError(f"cannot open folder {folder}")
-                status, found = conn.uid("SEARCH", None, "HEADER",
-                                         "Message-ID", f'"{mid}"')
-                if status != "OK":
-                    raise RuntimeError("search failed")
-                uids = (found[0] or b"").split() if found else []
-                if not uids:
-                    logger.info(f"  Rescue: {mid} is no longer in {folder}; "
-                                f"nothing to move")
+            if key in failed:
+                try:
+                    r["attempts"] = int(r.get("attempts") or 0) + 1
+                except (TypeError, ValueError):
+                    r["attempts"] = RESCUE_MAX_ATTEMPTS
+                if r["attempts"] >= RESCUE_MAX_ATTEMPTS:
+                    logger.error(f"  Rescue of {r.get('message_id')} given up "
+                                 f"after {r['attempts']} attempts")
                     continue
-                # move_to_junk's COPY fallback tracks deferred deletes per
-                # (account, source folder); point it at the Junk folder.
-                _ACTIVE_EXPUNGE_CTX["account_key"] = account.get("username")
-                _ACTIVE_EXPUNGE_CTX["folder"] = folder
-                ok = all(move_to_junk(conn, u, "INBOX", logger) for u in uids)
-                if not ok:
-                    raise RuntimeError("move failed")
-                moved += 1
-                logger.info(f"  Rescue: moved {mid} from {folder} to INBOX")
-            except Exception as e:
-                changed = True
-                req["attempts"] = int(req.get("attempts") or 0) + 1
-                logger.error(f"  Rescue move of {mid} failed "
-                             f"(attempt {req['attempts']}): {e}")
-                if req["attempts"] < RESCUE_MAX_ATTEMPTS:
-                    keep.append(req)
-        if changed or len(keep) != len(requests):
-            data["requests"] = keep
-            fd, tmp_path = tempfile.mkstemp(dir=RESCUE_QUEUE_PATH.parent,
-                                            suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump(data, f, indent=2)
-                os.replace(tmp_path, RESCUE_QUEUE_PATH)
-            except Exception:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-                raise
+            keep.append(r)
+        data["requests"] = keep
+        _rescue_queue_save(data)
     return moved
 
 def _find_trash_folder(conn) -> str | None:

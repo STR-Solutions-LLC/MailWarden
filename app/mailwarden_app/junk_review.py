@@ -84,7 +84,9 @@ def recent_junked(log_text: str, days: int = DEFAULT_DAYS, now=None) -> list:
     """Junked emails from the last ``days`` days, newest first, one row per
     message (the newest record wins when a message was logged more than once).
     Rows: time, account, message_id, from, subject, block_source, signals,
-    confidence, decision, folder, dry_run, reason."""
+    confidence, decision, folder, dry_run, deleted, can_move, where, reason,
+    rule_ids. Permanently deleted mail is listed too (its sender can still be
+    trusted; the email itself is gone)."""
     now = now or datetime.now()
     cutoff = now - timedelta(days=days)
     rows = {}
@@ -94,9 +96,12 @@ def recent_junked(log_text: str, days: int = DEFAULT_DAYS, now=None) -> list:
         if not m:
             continue
         action = _field(entry, "ACTION")
-        moved = re.search(r'MOVED to (.+?)\]', action)
-        dry = re.search(r'would move to (.+?)\]', action)
-        if not (moved or dry) or "FAILED" in action:
+        # The folder may itself contain "]" (Gmail's "[Gmail]/Spam"), so the
+        # name runs to the "]" that ends the bracket: end of line or " (".
+        where = re.match(
+            r'\[(MOVED to|DRY RUN - would move to) (.+?)\](?: \(|$)', action)
+        deleted = action.startswith("[DELETED]")
+        if not (where or deleted) or "FAILED" in action:
             continue
         try:
             ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
@@ -116,14 +121,24 @@ def recent_junked(log_text: str, days: int = DEFAULT_DAYS, now=None) -> list:
             "signals": _field(entry, "SIGNALS HIT"),
             "confidence": conf.group(1) if conf else "",
             "decision": decision,
-            "folder": (moved or dry).group(1).strip(),
-            "dry_run": bool(dry and not moved),
+            "folder": where.group(2).strip() if where else "",
+            "dry_run": bool(where and where.group(1).startswith("DRY")),
+            "deleted": deleted,
             # Learned (R-) rules behind the verdict; a rescue queues them for
             # owner review, exactly as an APPROVE reply does.
             "rule_ids": [x.strip() for x in _field(entry, "RULE IDS").split(",")
                          if x.strip().startswith("R-")],
         }
         item["reason"] = plain_reason(item)
+        # Whether "Not spam" can move it back: it must really be sitting in a
+        # folder, and have a real Message-ID to find it by (mail without one
+        # is logged under a made-up "<synthetic-...>" id).
+        item["can_move"] = bool(
+            item["folder"] and not item["dry_run"] and item["message_id"]
+            and not item["message_id"].startswith("<synthetic-"))
+        item["where"] = ("Deleted" if deleted else
+                         "Not moved (dry run)" if item["dry_run"] else
+                         item["folder"])
         key = (item["account"], item["message_id"] or f"{ts}|{item['subject']}")
         if key not in rows:
             order.append(key)
