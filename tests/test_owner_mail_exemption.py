@@ -231,31 +231,48 @@ def test_spoofed_owner_from_with_failing_auth_is_not_exempt():
 # and short-circuits to a leave-in-inbox continue.
 # ---------------------------------------------------------------------------
 def test_exemption_runs_before_all_junking_gates():
+    # The shared list decision (decide_by_lists) checks owner mail FIRST...
+    dsrc = inspect.getsource(spam_filter.decide_by_lists)
+    at = dsrc.index("_is_protected_owner_mail(")
+    assert at < dsrc.index("check_whitelist_address_only(")
+    assert at < dsrc.index("check_blacklist(")
+    assert at < dsrc.index("check_subject_keywords(")
+    # ...and run_filter calls it (with this account) before the pre-classifier
+    # and the AI.
     src = inspect.getsource(spam_filter.run_filter)
-    assert "_is_protected_owner_mail(" in src
-    at = src.index("_is_protected_owner_mail(")
-    # It must precede every downstream junking gate.
-    assert at < src.index("check_blacklist("), "must precede blacklist gate"
-    assert at < src.index("check_subject_keywords("), "must precede keyword gate"
-    assert at < src.index("classify_email"), "must precede AI classify call"
-    # And it must precede the whitelist gate too (it is precedence check 0).
-    assert at < src.index("check_whitelist_address_only(")
+    d_at = src.index("decide_by_lists(")
+    assert "owner_accounts=[account], config=config" in src
+    assert d_at < src.index("check_header_signals(")
+    assert d_at < src.index("result, api_response = classify_email(")
 
 
 def test_exemption_short_circuits_to_leave_in_inbox():
-    """The exemption branch ends in a `continue` (leave in inbox) and marks the
+    """The owner-mail branch ends in a `continue` (leave in inbox) and marks the
     message processed — it never falls through into a junking action."""
     src = inspect.getsource(spam_filter.run_filter)
-    start = src.index("owner_protected, owner_path = _is_protected_owner_mail(")
-    # Look at the ~30 lines that make up the exemption branch.
-    branch = src[start:start + 1400]
-    assert "if owner_protected:" in branch
-    assert "exempt from junking" in branch  # the required INFO log line
-    assert "_record_processed(" in branch
-    assert "continue" in branch
-    # It must NOT invoke a spam/junk action inside the exemption branch.
+    start = src.index('if lists_d["decision"] == "PASS":')
+    branch = src[start:]
     upto_continue = branch[:branch.index("continue")]
+    assert 'l_kind == "owner_mail"' in upto_continue
+    assert "exempt from junking" in upto_continue  # the required INFO log line
+    assert "_record_processed(" in upto_continue
     assert "execute_spam_action(" not in upto_continue
+
+
+def test_decide_by_lists_owner_mail_beats_blacklist(monkeypatch):
+    monkeypatch.setattr(spam_filter, "_is_protected_owner_mail",
+                        lambda md, fe, acct, cfg: (True, "a"))
+    bl = spam_filter._ensure_list_sets({"domains": ["example.test"]})
+    md = {"from_email": "me@example.test", "subject": "hi"}
+    d = spam_filter.decide_by_lists(
+        md, from_header="Me <me@example.test>", whitelist=spam_filter._ensure_list_sets({}),
+        blacklist=bl, owner_accounts=[{"username": "me@example.test"}], config={})
+    assert (d["decision"], d["kind"], d["value"]) == ("PASS", "owner_mail", "a")
+    # Without owner context (e.g. CLI), the blacklist decides.
+    d = spam_filter.decide_by_lists(
+        md, from_header="Me <me@example.test>", whitelist=spam_filter._ensure_list_sets({}),
+        blacklist=bl)
+    assert (d["decision"], d["kind"]) == ("JUNK", "blacklist_domain")
 
 
 # ---------------------------------------------------------------------------

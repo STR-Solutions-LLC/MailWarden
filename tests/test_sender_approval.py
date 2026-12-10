@@ -265,8 +265,7 @@ def _approve_harness(monkeypatch, *, msg_data, dry_run=False,
                         lambda processed, tu, td: None)
     monkeypatch.setattr(spam_filter, "build_classifier_prompt",
                         lambda signals, username=None,
-                        approvals_active=False,
-                        whitelist_curate_active=False: "PROMPT")
+                        approvals_active=False: "PROMPT")
     monkeypatch.setattr(spam_filter, "_maybe_send_dry_run_reminder",
                         lambda config, accounts, logger: None)
     monkeypatch.setattr(spam_filter, "prune_decisions_log", lambda: None)
@@ -364,33 +363,6 @@ def test_branch_owner_approve_writes_domain(monkeypatch):
 
 # --- Audit 2026-07-06 C2: a prior APPROVE must not silently cancel the owner's
 # own AI-enforced category (curate) rule. ---
-def test_c2_account_has_active_ai_curate_detection():
-    def sig(refs):
-        return {"ai_refinements": refs}
-    acct = "owner@example.com"
-    assert spam_filter._account_has_active_ai_curate(
-        sig([{"status": "active", "rule_class": "curate",
-              "enforcement": "ai", "scope": "all"}]), acct) is True
-    assert spam_filter._account_has_active_ai_curate(
-        sig([{"status": "active", "rule_class": "curate",
-              "enforcement": "mixed", "scope": "all"}]), acct) is True
-    # legacy curate rule with no enforcement field still counts
-    assert spam_filter._account_has_active_ai_curate(
-        sig([{"status": "active", "rule_class": "curate", "scope": "all"}]),
-        acct) is True
-    # deterministic curate fires pre-AI -> no bypass needed
-    assert spam_filter._account_has_active_ai_curate(
-        sig([{"status": "active", "rule_class": "curate",
-              "enforcement": "deterministic", "scope": "all"}]), acct) is False
-    # protect rule is not a curate preference
-    assert spam_filter._account_has_active_ai_curate(
-        sig([{"status": "active", "rule_class": "protect",
-              "enforcement": "ai", "scope": "all"}]), acct) is False
-    # retired curate does not count
-    assert spam_filter._account_has_active_ai_curate(
-        sig([{"status": "retired", "rule_class": "curate",
-              "enforcement": "ai", "scope": "all"}]), acct) is False
-    assert spam_filter._account_has_active_ai_curate(sig([]), acct) is False
 
 
 def test_rule0_curate_rules_do_not_apply_to_approved_sender():
@@ -866,75 +838,18 @@ def test_build_classifier_prompt_default_byte_identical_to_no_flag():
 # OWNER-WHITELISTED block; whitelist store address provenance.
 # ═════════════════════════════════════════════════════════════════════════
 
-def test_rule0w_curate_only_override_no_forgery_or_money():
-    # The whitelist twin protects the sender from EVERYTHING except a clear
-    # curate match — it must NOT carry RULE 0's forgery / money / unrelated-link
-    # overrides (the whitelist is not auth-gated and today delivers outright).
-    t = spam_filter.RULE_0W_TEXT
-    assert "OWNER-WHITELISTED SENDER" in t
-    assert "USER PREFERENCE (curate) rule" in t  # matches the prompt's wording
-    assert "outranks the whitelist" in t
-    assert "forged" not in t and "impersonated" not in t
-    assert "money" not in t and "credentials" not in t
-    assert "unrelated" not in t
 
 
-def test_build_classifier_prompt_whitelist_curate_splices_rule0w():
-    p = spam_filter.build_classifier_prompt(
-        {"signals": {}}, whitelist_curate_active=True)
-    assert spam_filter.RULE_0W_TEXT in p
-    assert spam_filter.RULE_0W_SUBORDINATION_LINE in p
-    assert p.index("RULE 0 (WHITELIST)") < p.index("RULE 1 —")
 
 
-def test_build_classifier_prompt_whitelist_curate_default_byte_identical():
-    sig = {"signals": {}}
-    assert (spam_filter.build_classifier_prompt(sig)
-            == spam_filter.build_classifier_prompt(
-                sig, whitelist_curate_active=False))
-    assert "RULE 0 (WHITELIST)" not in spam_filter.build_classifier_prompt(sig)
 
 
-def test_build_user_message_emits_owner_whitelisted_block():
-    msg = {"from_email": "promo@shop.test", "from_display_name": "Shop",
-           "subject": "Sale", "plain_text_body": "Big sale today"}
-    with_block = spam_filter.build_user_message(msg, whitelisted_sender="shop.test")
-    assert "OWNER-WHITELISTED SENDER" in with_block
-    assert "shop.test" in with_block
-    assert "USER PREFERENCE (curate) rules" in with_block
 
 
-def test_build_user_message_no_whitelisted_sender_byte_identical():
-    msg = {"from_email": "promo@shop.test", "from_display_name": "Shop",
-           "subject": "Sale", "plain_text_body": "Big sale today"}
-    assert (spam_filter.build_user_message(msg)
-            == spam_filter.build_user_message(msg, whitelisted_sender=""))
-    assert "OWNER-WHITELISTED" not in spam_filter.build_user_message(msg)
 
 
-def test_classify_email_forwards_whitelisted_sender(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(spam_filter, "build_user_message",
-                        lambda *a, **k: (seen.update(k) or "MSG"))
-    monkeypatch.setattr(spam_filter, "_classify_once",
-                        lambda *a, **k: ({"decision": "NOT_SPAM"}, None))
-    spam_filter.classify_email(None, "SYS", {"from_email": "a@b.test"},
-                               "model", 500, _LOGGER,
-                               whitelisted_sender="b.test")
-    assert seen.get("whitelisted_sender") == "b.test"
 
 
-def test_classify_email_cascade_forwards_whitelisted_sender(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(spam_filter, "build_user_message",
-                        lambda *a, **k: (seen.update(k) or "MSG"))
-    monkeypatch.setattr(spam_filter, "_classify_once",
-                        lambda *a, **k: ({"decision": "NOT_SPAM",
-                                          "confidence": 0.0}, None))
-    spam_filter.classify_email_cascade(
-        None, "SYS", {"from_email": "a@b.test"}, "screen", "confirm", 500,
-        0.85, _LOGGER, whitelisted_sender="b.test")
-    assert seen.get("whitelisted_sender") == "b.test"
 
 
 # --- Part B: whitelist address provenance (APPROVE-sourced vs hand-typed) ---
@@ -977,14 +892,6 @@ def test_whitelist_addr_helpers():
 
 # --- Part D: the curate-active check must key on the account USERNAME (email),
 # the identifier the rule's scope store uses — NOT the display name. ---
-def test_part_d_account_scoped_curate_matches_on_username():
-    inbox = "work@example.com"
-    sig = {"ai_refinements": [{"status": "active", "rule_class": "curate",
-                               "enforcement": "ai", "scope": [inbox]}]}
-    # The username (email) the scope lists -> match.
-    assert spam_filter._account_has_active_ai_curate(sig, inbox) is True
-    # The display name is NOT what scope stores -> no match (the bug this fixes).
-    assert spam_filter._account_has_active_ai_curate(sig, "Work Inbox") is False
 
 
 # ═════════════════════════════════════════════════════════════════════════
@@ -997,7 +904,7 @@ def test_pre_classifier_hard_gate_runs_before_classify(monkeypatch):
     # (assert via source ordering, as test_session8.py:174 does).
     src = inspect.getsource(spam_filter.run_filter)
     pre_pos = src.index('pre_result["pre_classifier_verdict"] == "SPAM"')
-    ai_pos = src.index("approved_domains=approved_domains")
+    ai_pos = src.index("result, api_response = classify_email(")
     assert pre_pos < ai_pos, (
         "pre-classifier hard gate must run before the approved-aware AI call")
 
@@ -1056,25 +963,21 @@ def test_approval_functions_never_touch_whitelist():
 
 
 def test_precedence_whitelist_blocks_unchanged():
+    # Gate order lives in the ONE shared decide_by_lists: owner mail, address
+    # whitelist, domain whitelist (Matt 2026-12-09: before the block lists),
+    # blacklist, subject keyword.
+    dsrc = inspect.getsource(spam_filter.decide_by_lists)
+    order = ["_is_protected_owner_mail(", "check_whitelist_address_only(",
+             "check_whitelist(", "check_blacklist(", "check_subject_keywords("]
+    pos = [dsrc.index(x) for x in order]
+    assert pos == sorted(pos)
     src = inspect.getsource(spam_filter.run_filter)
-    # Precedence-1 (address whitelist) and precedence-4 (domain whitelist)
-    # still present, verbatim call shapes.
-    assert ("wl_addr_match = check_whitelist_address_only(from_header_raw, "
-            "whitelist)") in src
-    # Gate 4 now short-circuits when gate 1 already routed the sender to the AI
-    # (Part A/B), so the check is guarded — but the call itself is unchanged.
-    assert "check_whitelist(from_header_raw, whitelist)" in src
-    assert "# --- Precedence check 1: Whitelist specific address ---" in src
-    assert "# --- Precedence check 1b: Whitelist domain ---" in src
-    # Matt 2026-12-09: the domain whitelist is checked BEFORE the block lists.
-    assert (src.index("# --- Precedence check 1b: Whitelist domain ---")
-            < src.index("# --- Precedence check 2 & 3: Blacklist")
-            < src.index("# --- Precedence check 3b: Subject-line keyword block"))
+    assert "decide_by_lists(" in src
     # Finding #6: the APPROVE branch may WRITE the whitelist's domain tier
     # (add_whitelist_domain, Case B) but must never READ whitelist state —
-    # the precedence checks above remain the only readers in run_filter.
+    # the shared list decision remains the only reader in run_filter.
     branch = src[src.index("Detection branch 2b"):
-                 src.index("# --- Precedence check 1")]
+                 src.index("decide_by_lists(")]
     assert "check_whitelist" not in branch
     assert "load_whitelist" not in branch
     assert "WHITELIST_PATH" not in branch
@@ -1465,19 +1368,12 @@ def _wl_domain():
 
 @pytest.mark.parametrize("wl_factory", [_wl_approve_addr, _wl_domain])
 def test_run_filter_whitelist_always_wins_over_curate(monkeypatch, wl_factory):
-    monkeypatch.setattr(spam_filter, "_account_has_active_ai_curate",
-                        lambda *a, **k: True)
     md = _mwr_msg(subject="weekend sale", body="ordinary text",
                   from_email="p@shop.test")
     calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
                              whitelist=wl_factory())
     assert calls["classify_email"] == 0
     assert calls["execute_spam_action"] == 0
-
-    monkeypatch.setattr(spam_filter, "WHITELIST_YIELDS_TO_CURATE", True)
-    calls = _approve_harness(monkeypatch, msg_data=md, approvals_store={},
-                             whitelist=wl_factory())
-    assert calls["classify_email"] == 1
 
 
 @pytest.mark.parametrize("block", ["blacklist", "keyword"])

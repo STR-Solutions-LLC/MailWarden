@@ -255,8 +255,7 @@ def _run_harness(monkeypatch, *, command_uid_to_msg=None, unseen_uid_to_msg=None
     if not real_prompt:
         monkeypatch.setattr(spam_filter, "build_classifier_prompt",
                             lambda signals, username=None,
-                            approvals_active=False,
-                            whitelist_curate_active=False: "PROMPT")
+                            approvals_active=False: "PROMPT")
     monkeypatch.setattr(spam_filter, "_maybe_send_dry_run_reminder",
                         lambda config, accounts, logger: None)
     monkeypatch.setattr(spam_filter, "prune_decisions_log", lambda: None)
@@ -583,7 +582,7 @@ def test_zero_approval_prompt_byte_identical_to_direct_build(monkeypatch):
     call = spies["classify_calls"][0]
     expected = spam_filter.build_classifier_prompt(
         {"signals": {}, "ai_refinements": []}, _ACCOUNT_KEY,
-        approvals_active=False, whitelist_curate_active=False)
+        approvals_active=False)
     assert call["system_prompt"] == expected, (
         "zero-approval system prompt must be byte-identical to HEAD's build")
     assert not (call["approved_domains"] or set()), (

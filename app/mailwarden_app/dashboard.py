@@ -2282,7 +2282,12 @@ class CheckEmailTab(ttk.Frame):
                 threshold=threshold,
                 account_name=CheckEmailTab._single_account_name(cfg),
                 whitelist=whitelist, blacklist=blacklist,
-                approved_domains=approved.get("_domains_set", set()))
+                approved_domains=approved.get("_domains_set", set()),
+                # Owner-mail exemption, as in the live filter: mail genuinely
+                # from one of the owner's own accounts is never junked.
+                owner_accounts=[a for a in (cfg.get("accounts") or [])
+                                if a.get("username")],
+                config=cfg)
             self.app.after(0, self._render_result, res, threshold)
         except Exception as e:  # noqa: BLE001
             self.app.after(0, self._render_error, f"{type(e).__name__}: {e}")

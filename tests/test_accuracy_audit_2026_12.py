@@ -518,12 +518,12 @@ def test_step0_absent_for_inactive_or_non_curate_rules():
 def test_step0_coexists_with_rule0_splices():
     p = spam_filter.build_classifier_prompt(
         {"signals": {}, "ai_refinements": [_curate()]}, ACCT,
-        approvals_active=True, whitelist_curate_active=True)
+        approvals_active=True)
     # With approvals, STEP 0 carries the approved-sender exception right
     # after its heading (Matt 2026-12-09).
     assert (spam_filter._STEP_0_HEADING + spam_filter.STEP_0_APPROVED_LINE) in p
     assert spam_filter.STEP_0_TEXT[len(spam_filter._STEP_0_HEADING):] in p
-    assert spam_filter.RULE_0_TEXT in p and spam_filter.RULE_0W_TEXT in p
+    assert spam_filter.RULE_0_TEXT in p
     i_step0 = p.index(spam_filter._STEP_0_HEADING)
     assert i_step0 < p.index(spam_filter.RULE_0_TEXT)
     assert i_step0 < p.index(spam_filter._RULE_1_ANCHOR)

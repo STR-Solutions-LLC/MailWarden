@@ -143,5 +143,5 @@ def test_guard_runs_before_gates_and_not_gated_on_auth():
     assert "_is_own_outgoing_mail(msg_data, account, config)" in src
     # The own-mail skip must appear before the subject-keyword gate it protects.
     guard_at = src.index("_is_own_outgoing_mail(msg_data, account, config)")
-    gate_at = src.index("check_subject_keywords(")
+    gate_at = src.index("decide_by_lists(")  # list gates incl. subject keyword
     assert guard_at < gate_at

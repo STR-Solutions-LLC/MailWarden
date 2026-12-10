@@ -86,8 +86,7 @@ def _run(monkeypatch, *, n_uids, cap, dry_run=False, action_result="moved"):
                         lambda: {"conversations": []})
     monkeypatch.setattr(spam_filter, "persist_progress", lambda p, tu, td: None)
     monkeypatch.setattr(spam_filter, "build_classifier_prompt",
-                        lambda signals, username=None, approvals_active=False,
-                        whitelist_curate_active=False: "PROMPT")
+                        lambda signals, username=None, approvals_active=False: "PROMPT")
     monkeypatch.setattr(spam_filter, "_maybe_send_dry_run_reminder",
                         lambda config, accounts, logger: None)
     monkeypatch.setattr(spam_filter, "prune_decisions_log", lambda: None)

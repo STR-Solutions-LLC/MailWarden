@@ -297,8 +297,7 @@ def _guard_harness(monkeypatch, *, msg_data, secret=_SECRET):
     monkeypatch.setattr(spam_filter, "autoseed_trusted_infra",
                         lambda signals, config: False)
     monkeypatch.setattr(spam_filter, "build_classifier_prompt",
-                        lambda signals, username=None, approvals_active=False,
-                        whitelist_curate_active=False: "PROMPT")
+                        lambda signals, username=None, approvals_active=False: "PROMPT")
     monkeypatch.setattr(spam_filter, "log_decision", lambda *a, **k: None)
 
     def _capture(processed, tu, td):

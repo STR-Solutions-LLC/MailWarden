@@ -176,101 +176,12 @@ def test_domain_whitelist_no_curate_still_instant_pass():
     assert res["list_match"]["kind"] == "whitelist_domain"
 
 
-def test_domain_whitelist_curate_routes_to_ai(monkeypatch):
-    # Legacy 2026-07-06 routing, reachable only with the switch on (Matt's
-    # 2026-12-09 ruling turned it off: the whitelist always wins).
-    monkeypatch.setattr(spam_filter, "WHITELIST_YIELDS_TO_CURATE", True)
-    # (b) Curate active -> routed to the AI; the exact domain is passed for the
-    #     OWNER-WHITELISTED block and the prompt carries RULE 0 (WHITELIST).
-    seen = {}
-
-    def _classify(client, system_prompt, msg_data, *a, **k):
-        seen["whitelisted_sender"] = k.get("whitelisted_sender")
-        seen["system_prompt"] = system_prompt
-        return ({"decision": "NOT_SPAM", "confidence": 0.0, "signals_hit": []}, None)
-
-    monkeypatch.setattr(spam_filter, "classify_email", _classify)
-    res = spam_filter.classify_eml_offline(
-        RAW_NORMAL, _curate_signals(), api_key="k",
-        whitelist=_wl(domains=["evil.com"]), blacklist=_bl())
-    assert res["decided_by"] == "ai"
-    assert res["final_decision"] == "PASS"     # NOT_SPAM delivered
-    assert res.get("list_match") is None       # NOT short-circuited by the list gate
-    # check_whitelist returns the matched domain rule ("@evil.com").
-    assert "evil.com" in seen["whitelisted_sender"]
-    assert "RULE 0 (WHITELIST)" in seen["system_prompt"]
 
 
-def test_domain_whitelist_curate_ai_may_junk(monkeypatch):
-    # Legacy 2026-07-06 routing, reachable only with the switch on (Matt's
-    # 2026-12-09 ruling turned it off: the whitelist always wins).
-    monkeypatch.setattr(spam_filter, "WHITELIST_YIELDS_TO_CURATE", True)
-    # (c) The curate match is the ONE thing that can junk a whitelisted sender.
-    monkeypatch.setattr(spam_filter, "classify_email",
-                        lambda *a, **k: ({"decision": "SPAM", "confidence": 0.99,
-                                          "signals_hit": []}, None))
-    res = spam_filter.classify_eml_offline(
-        RAW_NORMAL, _curate_signals(), api_key="k",
-        whitelist=_wl(domains=["evil.com"]), blacklist=_bl())
-    assert res["decided_by"] == "ai"
-    assert res["final_decision"] == "JUNK"
 
 
-def test_whitelist_curate_beats_pre_classifier(monkeypatch):
-    # Legacy 2026-07-06 routing, reachable only with the switch on (Matt's
-    # 2026-12-09 ruling turned it off: the whitelist always wins).
-    monkeypatch.setattr(spam_filter, "WHITELIST_YIELDS_TO_CURATE", True)
-    # (d) Whitelist out-ranks the pre-classifier (gate 4 < gate 5): a hard-signal
-    #     SPAM verdict must NOT junk a routed whitelisted sender — only the AI's
-    #     curate check may. Control: without the whitelist the same mail junks
-    #     at the pre-classifier.
-    monkeypatch.setattr(spam_filter, "check_header_signals",
-                        lambda *a, **k: {"pre_classifier_verdict": "SPAM",
-                                         "pre_classifier_confidence": 0.9,
-                                         "hard_signals": ["X_HARD"],
-                                         "soft_signals": [], "signal_details": {}})
-    monkeypatch.setattr(spam_filter, "classify_email",
-                        lambda *a, **k: ({"decision": "NOT_SPAM", "confidence": 0.0,
-                                          "signals_hit": []}, None))
-    routed = spam_filter.classify_eml_offline(
-        RAW_NORMAL, _curate_signals(), api_key="k",
-        whitelist=_wl(domains=["evil.com"]), blacklist=_bl())
-    assert routed["decided_by"] == "ai"
-    assert routed["final_decision"] == "PASS"
-
-    control = spam_filter.classify_eml_offline(
-        RAW_NORMAL, _curate_signals(), api_key="k",
-        whitelist=_wl(), blacklist=_bl())
-    assert control["decided_by"] == "pre-classifier"
-    assert control["final_decision"] == "JUNK"
 
 
-def test_approve_sourced_address_curate_routes_but_handtyped_trumps(monkeypatch):
-    # Legacy 2026-07-06 routing, reachable only with the switch on (Matt's
-    # 2026-12-09 ruling turned it off: the whitelist always wins).
-    monkeypatch.setattr(spam_filter, "WHITELIST_YIELDS_TO_CURATE", True)
-    # Part B: an APPROVE-sourced exact address yields to an active curate rule
-    # (routed to AI); a hand-typed string keeps absolute trump (instant PASS).
-    seen = {}
-    monkeypatch.setattr(spam_filter, "classify_email",
-                        lambda *a, **k: (seen.update(k)
-                                         or ({"decision": "NOT_SPAM",
-                                              "confidence": 0.0,
-                                              "signals_hit": []}, None)))
-    approve_wl = {"addresses": [{"value": "promo@evil.com",
-                                 "provenance": "approve"}]}
-    routed = spam_filter.classify_eml_offline(
-        RAW_NORMAL, _curate_signals(), api_key="k",
-        whitelist=approve_wl, blacklist=_bl())
-    assert routed["decided_by"] == "ai"
-    assert seen.get("whitelisted_sender") == "promo@evil.com"
-
-    handtyped = spam_filter.classify_eml_offline(
-        RAW_NORMAL, _curate_signals(), api_key="k",
-        whitelist=_wl(addresses=["promo@evil.com"]), blacklist=_bl())
-    assert handtyped["decided_by"] == "lists"
-    assert handtyped["final_decision"] == "PASS"
-    assert handtyped["list_match"]["kind"] == "whitelist_address"
 
 
 # --- Matt's ruling 2026-12-09: WHITELIST ALWAYS WINS (the default) ----------
@@ -303,8 +214,6 @@ def test_default_approve_sourced_address_beats_curate_rule(monkeypatch):
     assert res["list_match"]["kind"] == "whitelist_address"
 
 
-def test_default_switch_is_off():
-    assert spam_filter.WHITELIST_YIELDS_TO_CURATE is False
 
 
 # ---------------------------------------------------------------------------
@@ -1017,3 +926,22 @@ def test_m13_derived_counter_counts_only_examples_that_yield_a_signal(
         "a run that yields only new patterns must still persist the counter (M13)")
     assert captured["merge"][0]["derived_increment"] == 2, (
         "derived_from_examples must count the 2 new patterns, not all 3 examples")
+
+
+def test_offline_owner_mail_exemption_matches_live(monkeypatch):
+    # 2026-12-10: "Check an Email" (classify_eml_offline) now runs the same
+    # owner-mail gate as run_filter, via the shared decide_by_lists.
+    monkeypatch.setattr(spam_filter, "_is_protected_owner_mail",
+                        lambda md, fe, acct, cfg: (True, "b"))
+    res = spam_filter.classify_eml_offline(
+        RAW_NORMAL, SIGNALS, api_key="", whitelist=_wl(),
+        blacklist=_bl(addresses=["promo@evil.com"]),
+        owner_accounts=[{"username": "owner@example.test"}], config={})
+    assert res["final_decision"] == "PASS"
+    assert res["list_match"] == {"kind": "owner_mail", "value": "b"}
+    assert "your own accounts" in explain_text.explain_list_match(res["list_match"])
+    # No owner context -> unchanged (the blacklist decides).
+    res = spam_filter.classify_eml_offline(
+        RAW_NORMAL, SIGNALS, api_key="", whitelist=_wl(),
+        blacklist=_bl(addresses=["promo@evil.com"]))
+    assert res["final_decision"] == "JUNK"

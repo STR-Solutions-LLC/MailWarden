@@ -67,6 +67,9 @@ def explain_list_match(list_match: dict) -> str:
     """Plain-English reason for a deterministic allow/block-list decision."""
     kind = (list_match or {}).get("kind", "")
     value = (list_match or {}).get("value", "")
+    if kind == "owner_mail":
+        return ("This email is from one of your own accounts, so MailWarden "
+                "never moves it to Junk.")
     if kind == "whitelist_address":
         return (f"You've added this sender to your allow-list ({value}), so "
                 f"MailWarden always lets it through without running the spam check.")
